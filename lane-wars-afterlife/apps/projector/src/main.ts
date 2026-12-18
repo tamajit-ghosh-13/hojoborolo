@@ -38,6 +38,7 @@ let prevFrame: FrameMsg | null = null;
 let currFrame: FrameMsg | null = null;
 let clockOffsetMs = 0;
 let lastBeatSeen = -1;
+let lastAuditIdSeen = -1;
 let lastHearts: Record<TeamId, number> = { red: 3, blue: 3, green: 3 };
 let shakeUntilPerf = 0;
 let lastTickerUpdatePerf = 0;
@@ -79,9 +80,16 @@ function connectProjector(): void {
       playerCountEl.textContent = `${msg.playerCount} players`;
       qrBox.classList.toggle('compact', msg.phase !== 'lobby');
 
-      if (msg.phase === 'act1' && msg.beat !== lastBeatSeen) {
+      if (
+        (msg.phase === 'act1' || msg.phase === 'act2' || msg.phase === 'act3') &&
+        msg.beat !== lastBeatSeen
+      ) {
         lastBeatSeen = msg.beat;
         sfx.playBeat();
+      }
+      if (msg.auditPanel && msg.auditPanel.auditId !== lastAuditIdSeen) {
+        lastAuditIdSeen = msg.auditPanel.auditId;
+        sfx.playAuditOpen();
       }
       if (msg.overlay?.kind === 'chaos') {
         sfx.playChaos();
@@ -325,11 +333,16 @@ function drawFrame(nowPerf: number): void {
     const heartsStr = runner
       ? '♥'.repeat(runner.hearts) + '♡'.repeat(Math.max(0, runner.maxHearts - runner.hearts))
       : '♥♥♥';
-    ctx.fillText(heartsStr, 52, y + 106);
+    const shieldStr = runner && runner.shield > 0 ? `  🛡${runner.shield}` : '';
+    ctx.fillText(`${heartsStr}${shieldStr}`, 52, y + 106);
 
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = runner?.distrusted ? '#f59e0b' : '#94a3b8';
     ctx.font = 'bold 28px system-ui';
-    ctx.fillText(`${frame.teamCounts[team]} players`, 52, y + 152);
+    ctx.fillText(
+      runner?.distrusted ? 'DISTRUST! (SLOW VOTES)' : `${frame.teamCounts[team]} players`,
+      52,
+      y + 152,
+    );
 
     ctx.fillStyle = '#ffd166';
     ctx.font = 'bold 30px system-ui';
@@ -345,7 +358,13 @@ function drawFrame(nowPerf: number): void {
       ? 'LOBBY — SCAN TO JOIN'
       : frame.phase === 'act1'
         ? `ACT I • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
-        : 'THE REVEAL';
+        : frame.phase === 'the_drop'
+          ? 'THE DROP — SABOTAGE DETECTED'
+          : frame.phase === 'act2'
+            ? `ACT II: THE HUNT • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
+            : frame.phase === 'act3'
+              ? `ACT III: SUDDEN DEATH • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
+              : 'THE REVEAL';
   ctx.fillText(phaseLabel, 500, 96);
 
   // Particles
@@ -363,6 +382,37 @@ function drawFrame(nowPerf: number): void {
     ctx.fillRect(p.x, p.y, 10, 10);
   }
   ctx.globalAlpha = 1;
+
+  // Live Audit panel overlay
+  if (frame.auditPanel) {
+    const secs = Math.ceil(frame.auditPanel.remainingMs / 1000);
+    ctx.fillStyle = '#0a0d14';
+    ctx.fillRect(520, 150, 880, 320);
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(520, 150, 880, 320);
+
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '900 40px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText(`AUDIT IN PROGRESS • ${secs}s`, 960, 212);
+
+    TEAM_ORDER.forEach((team, idx) => {
+      const tally = frame.auditPanel!.teamTallies[team];
+      const boxX = 552 + idx * 280;
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(boxX, 245, 256, 195);
+      ctx.fillStyle = TEAM_META[team].color;
+      ctx.font = 'bold 30px system-ui';
+      ctx.fillText(TEAM_META[team].label.toUpperCase(), boxX + 128, 288);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 28px system-ui';
+      ctx.fillText(tally.topTargetName ?? 'No lead yet', boxX + 128, 342);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 28px system-ui';
+      ctx.fillText(`${tally.votesCast} votes`, boxX + 128, 396);
+    });
+  }
 
   // Big legible overlay (<= 6 words, >= 28px)
   if (frame.overlay) {

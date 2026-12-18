@@ -7,6 +7,8 @@ const keyForm = document.getElementById('key-form') as HTMLFormElement;
 const inputKey = document.getElementById('input-key') as HTMLInputElement;
 const btnStart = document.getElementById('btn-start') as HTMLButtonElement;
 const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
+const btnSkip = document.getElementById('btn-skip') as HTMLButtonElement;
+const btnAudit = document.getElementById('btn-audit') as HTMLButtonElement;
 const btnEnd = document.getElementById('btn-end') as HTMLButtonElement;
 const btnBots = document.getElementById('btn-bots') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
@@ -31,8 +33,10 @@ function renderHostState(state: HostStateMessage): void {
   hostStats.textContent = `Connected: ${state.connectedCount}/${state.playerCount} (${state.botCount} bots) • Tick p95: ${state.tickMsP95} ms`;
 
   btnStart.disabled = state.phase !== 'lobby';
-  btnPause.disabled = state.phase !== 'act1';
+  btnPause.disabled = state.phase === 'lobby' || state.phase === 'epilogue';
   btnPause.textContent = state.paused ? 'Resume' : 'Pause';
+  btnSkip.disabled = state.phase === 'lobby' || state.phase === 'epilogue';
+  btnAudit.disabled = state.phase !== 'act1' && state.phase !== 'act2' && state.phase !== 'act3';
   btnEnd.disabled = state.phase === 'epilogue';
   btnMute.textContent = `Mute: ${state.mute ? 'ON' : 'OFF'}`;
   btnMotion.textContent = `Reduce Motion: ${state.reduceMotion ? 'ON' : 'OFF'}`;
@@ -111,6 +115,8 @@ btnStart.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'start' }
 btnPause.addEventListener('click', () => {
   sendCmd({ t: 'host_cmd', cmd: latestState?.paused ? 'resume' : 'pause' });
 });
+btnSkip.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'skip_act' }));
+btnAudit.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'force_audit' }));
 btnEnd.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'end' }));
 btnBots.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'add_bots', count: 10 }));
 btnMute.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'mute' }));

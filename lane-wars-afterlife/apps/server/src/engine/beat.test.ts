@@ -63,4 +63,33 @@ describe('beat resolution & scoring', () => {
     room = recordVote(room, 'p1', 0, 'slide', false);
     expect(room.players.get('p1')!.currentVote).toBe('slide');
   });
+
+  it('absorbs heart damage when runner has a shield from catching a defector', () => {
+    const rng = createRng(42);
+    let room = createRoomState(42, 'SHLD');
+    room = addPlayerToRoom(room, {
+      id: 'p1',
+      displayName: 'Alpha',
+      token: 'tok1',
+      isBot: false,
+      nowMs: 0,
+    }).state;
+    room = startMatch(room, rng);
+    room.runners.red.shield = 1;
+
+    let hazardBeat = 2;
+    while (hazardBeat < 30) {
+      const obs = getObstacleAtBeat(room.seed, 'red', hazardBeat);
+      if (obs === 'barrier_jump' || obs === 'overhead_slide') break;
+      hazardBeat += 1;
+    }
+    const safeAction = getSafeActionForObstacle(getObstacleAtBeat(room.seed, 'red', hazardBeat));
+    const wrongAction = safeAction === 'jump' ? 'slide' : 'jump';
+    room = { ...room, beat: hazardBeat };
+    room = recordVote(room, 'p1', hazardBeat, wrongAction, false);
+
+    const res = resolveBeat(room, rng);
+    expect(res.state.runners.red.shield).toBe(0);
+    expect(res.state.runners.red.hearts).toBe(3);
+  });
 });

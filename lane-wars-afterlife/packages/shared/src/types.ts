@@ -8,7 +8,7 @@ export type WindowKind = 'eyes' | 'scout' | 'oracle' | 'blind';
 
 export type RoleKind = 'crew' | 'defector';
 
-export type PhaseKind = 'lobby' | 'act1' | 'epilogue';
+export type PhaseKind = 'lobby' | 'act1' | 'the_drop' | 'act2' | 'act3' | 'epilogue';
 
 export type ObstacleKind = 'barrier_jump' | 'overhead_slide' | 'coin_line';
 
@@ -62,13 +62,39 @@ export interface DefectorReveal {
   roast: string;
 }
 
+export interface AuditCandidate {
+  playerId: string;
+  displayName: string;
+}
+
+export interface ActiveAuditView {
+  auditId: number;
+  endsAt: number;
+  myTargetId: string | 'skip' | null;
+  candidates?: AuditCandidate[];
+}
+
+export interface ProjectorAuditTeamTally {
+  topTargetName: string | null;
+  skipPct: number;
+  votesCast: number;
+}
+
+export interface ProjectorAuditPanel {
+  auditId: number;
+  remainingMs: number;
+  teamTallies: Record<TeamId, ProjectorAuditTeamTally>;
+}
+
 export interface ProjectorRunner {
   team: TeamId;
   laneIndex: number;
   hearts: number;
   maxHearts: number;
+  shield: number;
   dashCharges: number;
   alive: boolean;
+  distrusted: boolean;
   state: RunnerAnimState;
   distance: number;
   lastAction: ActionType;

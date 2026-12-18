@@ -6,6 +6,7 @@ import {
   SCOUT_LOOKAHEAD_MS,
   TEAM_ORDER,
   type ObstacleKind,
+  type PhaseKind,
   type TeamId,
   type WindowKind,
   type WindowView,
@@ -50,6 +51,7 @@ export function buildWindowView(params: {
   team: TeamId;
   beat: number;
   beatProgress: number;
+  phase?: PhaseKind;
   windowKind: WindowKind;
   isDefector: boolean;
   isGlitched: boolean;
@@ -60,6 +62,7 @@ export function buildWindowView(params: {
     team,
     beat,
     beatProgress,
+    phase = 'act1',
     windowKind,
     isDefector,
     isGlitched,
@@ -68,10 +71,11 @@ export function buildWindowView(params: {
 
   const glitchedFeed = isDefector ? false : isGlitched;
   const remainingThisBeatMs = Math.max(0, Math.round((1 - beatProgress) * BEAT_MS));
+  const suddenDeath = phase === 'act3';
 
   switch (windowKind) {
     case 'eyes': {
-      const maxOffset = Math.max(1, Math.ceil(EYES_LOOKAHEAD_MS / BEAT_MS));
+      const maxOffset = suddenDeath ? 0 : Math.max(1, Math.floor(EYES_LOOKAHEAD_MS / BEAT_MS));
       const upcoming: Array<{ beatOffset: number; etaMs: number; obstacle: ObstacleKind }> = [];
       for (let offset = 0; offset <= maxOffset; offset += 1) {
         const obs = getEffectiveObstacle(seed, team, beat + offset, playerSeedOffset, glitchedFeed);
@@ -87,7 +91,7 @@ export function buildWindowView(params: {
     }
 
     case 'scout': {
-      const maxOffset = Math.max(1, Math.ceil(SCOUT_LOOKAHEAD_MS / BEAT_MS));
+      const maxOffset = suddenDeath ? 1 : Math.max(1, Math.floor(SCOUT_LOOKAHEAD_MS / BEAT_MS));
       const lanes: Record<TeamId, Array<{ beatOffset: number; etaMs: number; hasObstacle: boolean }>> =
         {
           red: [],

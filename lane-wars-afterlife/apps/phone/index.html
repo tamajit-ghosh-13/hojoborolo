@@ -51,10 +51,13 @@
         </div>
 
         <div id="defector-pill" class="defector-pill hidden">SECRET DEFECTOR — BLEED YOUR LANE</div>
+        <div id="distrust-pill" class="distrust-pill hidden">DISTRUST ACTIVE — VOTES SLOWED</div>
+        <div id="ghost-pill" class="ghost-pill hidden">FREE GHOST — EJECTED (Haunt unlocks next!)</div>
 
         <div id="window-panel" class="card window-card">
           <div class="window-header">
             <span id="window-title" class="window-title">EYES</span>
+            <span id="shield-pill" class="shield-pill hidden">🛡 1</span>
             <span id="beat-timer" class="beat-pill">Beat 0</span>
           </div>
           <div id="window-body" class="window-body"></div>
@@ -94,6 +97,19 @@
               <span class="act-pct" data-pct="collect">0%</span>
             </button>
           </div>
+        </div>
+      </section>
+
+      <section id="view-audit" class="view hidden">
+        <div class="top-bar">
+          <span id="audit-team-badge" class="team-badge"></span>
+          <span class="audit-title">EMERGENCY AUDIT</span>
+          <span id="audit-countdown" class="audit-ring">15s</span>
+        </div>
+        <div class="card audit-card">
+          <p class="muted">Vote who is sabotaging your lane (or Skip):</p>
+          <div id="audit-candidates" class="audit-list"></div>
+          <button id="btn-audit-skip" type="button" class="btn-secondary">SKIP VOTE</button>
         </div>
       </section>
 

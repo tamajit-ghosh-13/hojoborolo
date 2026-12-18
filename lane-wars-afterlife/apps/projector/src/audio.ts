@@ -48,4 +48,9 @@ export class SoundEffects {
     setTimeout(() => this.playTone(440, 200, 'triangle', 0.16), 140);
     setTimeout(() => this.playTone(660, 320, 'triangle', 0.18), 280);
   }
+
+  playAuditOpen(): void {
+    this.playTone(480, 120, 'sawtooth', 0.14);
+    setTimeout(() => this.playTone(620, 180, 'sawtooth', 0.14), 120);
+  }
 }

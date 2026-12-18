@@ -10,6 +10,7 @@ import {
   type SnapshotMessage,
   type TeamId,
 } from '@lane-wars/shared';
+import { buildProjectorAuditPanel, getAuditCandidatesForTeam } from '../engine/audit.js';
 import { computeTeamVotePercentages } from '../engine/beat.js';
 import { buildLeaderboard, type RoomState } from '../engine/phases.js';
 import { getObstacleAtBeat } from '../engine/road.js';
@@ -53,6 +54,7 @@ export function serializePhone(
   playerId: string,
   serverTime: number,
   shared?: SharedTickCache,
+  includeAuditCandidates = false,
 ): SnapshotPayload | null {
   const player = state.players.get(playerId);
   if (!player) return null;
@@ -64,11 +66,26 @@ export function serializePhone(
     team: player.team,
     beat: state.beat,
     beatProgress: cache.beatProgress,
+    phase: state.phase,
     windowKind: player.windowKind,
     isDefector: player.role === 'defector',
     isGlitched: player.wasGlitched,
     playerSeedOffset: player.seedOffset,
   });
+
+  let activeAudit: SnapshotPayload['activeAudit'] = null;
+  if (state.activeAudit && runner.alive && !player.isFreeGhost) {
+    const hasVoted = state.activeAudit.votes.has(playerId);
+    const rawTarget = state.activeAudit.votes.get(playerId);
+    activeAudit = {
+      auditId: state.activeAudit.auditId,
+      endsAt: serverTime + Math.max(0, state.activeAudit.endsAtMs - state.elapsedMs),
+      myTargetId: hasVoted ? (rawTarget ?? 'skip') : null,
+      candidates: includeAuditCandidates
+        ? getAuditCandidatesForTeam(state.players, player.team, playerId)
+        : undefined,
+    };
+  }
 
   const payload: SnapshotPayload = {
     t: 'snapshot',
@@ -80,8 +97,11 @@ export function serializePhone(
     team: player.team,
     hearts: runner.hearts,
     maxHearts: runner.maxHearts,
+    shield: runner.shield,
     dashCharges: runner.dashCharges,
     alive: runner.alive,
+    distrustRemainingMs: Math.max(0, runner.distrustUntilMs - state.elapsedMs),
+    isFreeGhost: player.isFreeGhost,
     playerCount: state.players.size,
     teamVotes: cache.teamVotes[player.team],
     myVote: player.currentVoteBeat === state.beat ? player.currentVote : null,
@@ -89,6 +109,7 @@ export function serializePhone(
     window: windowView,
     chips: player.chips,
     score: player.score,
+    activeAudit,
   };
 
   if (player.role === 'defector') {
@@ -116,8 +137,10 @@ export function serializeProjector(
       laneIndex: r.laneIndex,
       hearts: r.hearts,
       maxHearts: r.maxHearts,
+      shield: r.shield,
       dashCharges: r.dashCharges,
       alive: r.alive,
+      distrusted: state.elapsedMs < r.distrustUntilMs,
       state: r.state,
       distance: r.distance,
       lastAction: r.lastAction,
@@ -125,7 +148,7 @@ export function serializeProjector(
   });
 
   const obstacles: ProjectorObstacle[] = [];
-  if (state.phase === 'act1') {
+  if (state.phase === 'act1' || state.phase === 'act2' || state.phase === 'act3') {
     for (const team of TEAM_ORDER) {
       if (!state.runners[team].alive) continue;
       for (let offset = 0; offset <= 3; offset += 1) {
@@ -162,6 +185,7 @@ export function serializeProjector(
     obstacles,
     votes: cache.teamVotes,
     ticker: cache.ticker,
+    auditPanel: buildProjectorAuditPanel(state),
     overlay: state.overlay
       ? {
           kind: state.overlay.kind,
@@ -201,8 +225,10 @@ export function serializeHost(
       laneIndex: r.laneIndex,
       hearts: r.hearts,
       maxHearts: r.maxHearts,
+      shield: r.shield,
       dashCharges: r.dashCharges,
       alive: r.alive,
+      distrusted: state.elapsedMs < r.distrustUntilMs,
       state: r.state,
       distance: r.distance,
       lastAction: r.lastAction,

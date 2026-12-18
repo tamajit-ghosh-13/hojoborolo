@@ -92,6 +92,7 @@ async function spawnBots(
       const ws = new WebSocket(url);
       sockets.push(ws);
       let lastVotedBeat = -1;
+      let lastAuditId = -1;
       let pendingVoteSentAt = 0;
 
       ws.on('open', () => {
@@ -105,12 +106,25 @@ async function spawnBots(
         } catch {
           return;
         }
+        if (msg.t === 'audit_open' && msg.auditId !== lastAuditId && msg.candidates.length > 0) {
+          lastAuditId = msg.auditId;
+          const targetId =
+            Math.random() < 0.4
+              ? null
+              : msg.candidates[Math.floor(Math.random() * msg.candidates.length)]!.playerId;
+          setTimeout(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ t: 'audit_vote', auditId: msg.auditId, targetId }));
+            }
+          }, 700 + Math.floor(Math.random() * 4000));
+        }
         if (msg.t === 'snapshot') {
           if (pendingVoteSentAt > 0) {
             latencies.push(performance.now() - pendingVoteSentAt);
             pendingVoteSentAt = 0;
           }
-          if (msg.phase === 'act1' && !msg.paused && msg.alive && msg.beat !== lastVotedBeat) {
+          const running = msg.phase === 'act1' || msg.phase === 'act2' || msg.phase === 'act3';
+          if (running && !msg.paused && msg.alive && !msg.isFreeGhost && msg.beat !== lastVotedBeat) {
             lastVotedBeat = msg.beat;
             const action = pickBotVote(msg, archetype);
             if (action) {

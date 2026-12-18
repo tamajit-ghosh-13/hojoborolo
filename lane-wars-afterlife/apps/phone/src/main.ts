@@ -1,6 +1,8 @@
 import {
+  DISTRUST_VOTE_DELAY_MS,
   TEAM_META,
   type ActionType,
+  type AuditCandidate,
   type EndMessage,
   type ServerPlayMessage,
   type SnapshotMessage,
@@ -27,6 +29,7 @@ const views = {
   join: el<HTMLElement>('view-join'),
   lobby: el<HTMLElement>('view-lobby'),
   runner: el<HTMLElement>('view-runner'),
+  audit: el<HTMLElement>('view-audit'),
   result: el<HTMLElement>('view-result'),
 };
 
@@ -43,12 +46,19 @@ const runnerTeamBadge = el<HTMLElement>('runner-team-badge');
 const runnerHearts = el<HTMLElement>('runner-hearts');
 const runnerScore = el<HTMLElement>('runner-score');
 const defectorPill = el<HTMLElement>('defector-pill');
+const distrustPill = el<HTMLElement>('distrust-pill');
+const ghostPill = el<HTMLElement>('ghost-pill');
+const shieldPill = el<HTMLElement>('shield-pill');
 const windowTitle = el<HTMLElement>('window-title');
 const beatTimer = el<HTMLElement>('beat-timer');
 const windowBody = el<HTMLElement>('window-body');
 const dashLabel = el<HTMLElement>('dash-label');
 const btnDouble = el<HTMLButtonElement>('btn-double');
 const doubleLabel = el<HTMLElement>('double-label');
+const auditTeamBadge = el<HTMLElement>('audit-team-badge');
+const auditCountdown = el<HTMLElement>('audit-countdown');
+const auditCandidatesEl = el<HTMLElement>('audit-candidates');
+const btnAuditSkip = el<HTMLButtonElement>('btn-audit-skip');
 const resultScore = el<HTMLElement>('result-score');
 const resultRank = el<HTMLElement>('result-rank');
 const resultRole = el<HTMLElement>('result-role');
@@ -57,8 +67,14 @@ const btnNewMatch = el<HTMLButtonElement>('btn-new-match');
 const actionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.act-btn'));
 
 let latestSnap: SnapshotMessage | null = null;
+let myPlayerId = '';
+let cachedAuditId = -1;
+let cachedCandidates: AuditCandidate[] = [];
+let auditEndsAtLocal = 0;
+let auditClockOffsetMs = 0;
 let wantDouble = false;
 let pressedAction: ActionType | null = null;
+let lastVoteSentAt = 0;
 let toastTimer: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let activeSession: StoredSession | null = readStoredSession();
@@ -196,6 +212,40 @@ function renderWindow(win: WindowView, ownTeam: TeamId): void {
   }
 }
 
+function renderAuditView(snap: SnapshotMessage): void {
+  const audit = snap.activeAudit;
+  if (!audit) return;
+
+  showView('audit');
+  renderTeamBadge(auditTeamBadge, snap.team);
+  auditEndsAtLocal = audit.endsAt;
+  auditClockOffsetMs = snap.serverTime - Date.now();
+
+  if (audit.candidates && audit.candidates.length > 0) {
+    cachedAuditId = audit.auditId;
+    cachedCandidates = audit.candidates;
+  }
+
+  const secs = Math.max(0, Math.ceil((auditEndsAtLocal - (Date.now() + auditClockOffsetMs)) / 1000));
+  auditCountdown.textContent = `${secs}s`;
+
+  auditCandidatesEl.replaceChildren();
+  const list = audit.auditId === cachedAuditId ? cachedCandidates : (audit.candidates ?? []);
+  for (const cand of list) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `audit-btn${audit.myTargetId === cand.playerId ? ' selected' : ''}`;
+    btn.textContent = cand.displayName;
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      socket.send({ t: 'audit_vote', auditId: audit.auditId, targetId: cand.playerId });
+    });
+    auditCandidatesEl.appendChild(btn);
+  }
+
+  btnAuditSkip.classList.toggle('selected', audit.myTargetId === 'skip');
+}
+
 function renderSnapshot(snap: SnapshotMessage): void {
   latestSnap = snap;
   if (snap.phase === 'lobby') {
@@ -209,15 +259,43 @@ function renderSnapshot(snap: SnapshotMessage): void {
     return;
   }
 
+  if (snap.activeAudit && snap.alive && !snap.isFreeGhost) {
+    renderAuditView(snap);
+    return;
+  }
+
   showView('runner');
   renderTeamBadge(runnerTeamBadge, snap.team);
   runnerHearts.textContent = '♥'.repeat(snap.hearts) + '♡'.repeat(Math.max(0, snap.maxHearts - snap.hearts));
   runnerScore.textContent = `${snap.score} pts`;
-  beatTimer.textContent = snap.paused ? 'PAUSED' : `Beat ${snap.beat}`;
+  beatTimer.textContent =
+    snap.phase === 'the_drop'
+      ? 'SABOTAGE!'
+      : snap.paused
+        ? 'PAUSED'
+        : `Beat ${snap.beat}`;
   dashLabel.textContent = `Dash charges: ${snap.dashCharges}`;
   defectorPill.classList.toggle('hidden', snap.role !== 'defector');
+  distrustPill.classList.toggle('hidden', snap.distrustRemainingMs <= 0);
+  ghostPill.classList.toggle('hidden', !snap.isFreeGhost);
+  shieldPill.classList.toggle('hidden', snap.shield <= 0);
+  if (snap.shield > 0) shieldPill.textContent = `🛡 ${snap.shield}`;
 
-  if (!snap.alive) {
+  if (snap.phase === 'the_drop') {
+    windowTitle.textContent = 'ALERT';
+    windowBody.replaceChildren();
+    const dropMsg = document.createElement('div');
+    dropMsg.className = 'oracle-box';
+    dropMsg.textContent = 'SABOTAGE DETECTED — AUDITS UNLOCKING!';
+    windowBody.appendChild(dropMsg);
+  } else if (snap.isFreeGhost) {
+    windowTitle.textContent = 'FREE GHOST';
+    windowBody.replaceChildren();
+    const gMsg = document.createElement('p');
+    gMsg.className = 'muted';
+    gMsg.textContent = 'You were ejected! Watch the projector or wait for Ghost powers.';
+    windowBody.appendChild(gMsg);
+  } else if (!snap.alive) {
     windowTitle.textContent = 'RUNNER DOWN';
     windowBody.replaceChildren();
     const dead = document.createElement('p');
@@ -233,10 +311,12 @@ function renderSnapshot(snap: SnapshotMessage): void {
   btnDouble.classList.toggle('active', wantDouble);
   doubleLabel.textContent = `2× Nerve (${snap.chips})`;
 
+  const votingDisabled =
+    !snap.alive || snap.paused || snap.isFreeGhost || snap.phase === 'the_drop';
   const chosen = snap.myVote ?? pressedAction;
   for (const btn of actionButtons) {
     const act = btn.dataset.action as ActionType;
-    btn.disabled = !snap.alive || snap.paused || (act === 'dash' && snap.dashCharges <= 0);
+    btn.disabled = votingDisabled || (act === 'dash' && snap.dashCharges <= 0);
     btn.classList.toggle('selected', chosen === act);
     btn.classList.toggle('pressed', pressedAction === act);
     const pctEl = btn.querySelector<HTMLElement>(`[data-pct="${act}"]`);
@@ -268,6 +348,7 @@ const socket = new PlaySocketClient({
     switch (msg.t) {
       case 'welcome': {
         joinError.classList.add('hidden');
+        myPlayerId = msg.playerId;
         lobbyName.textContent = msg.displayName;
         saveStoredSession({
           token: msg.token,
@@ -275,6 +356,40 @@ const socket = new PlaySocketClient({
           nick: msg.displayName,
         });
         void requestWakeLock();
+        return;
+      }
+      case 'audit_open': {
+        cachedAuditId = msg.auditId;
+        cachedCandidates = msg.candidates;
+        auditEndsAtLocal = msg.endsAt;
+        auditClockOffsetMs = msg.serverTime - Date.now();
+        vibrate([60, 40, 60]);
+        if (latestSnap) {
+          renderSnapshot({
+            ...latestSnap,
+            activeAudit: {
+              auditId: msg.auditId,
+              endsAt: msg.endsAt,
+              myTargetId: null,
+              candidates: msg.candidates,
+            },
+          });
+        }
+        return;
+      }
+      case 'audit_result': {
+        if (msg.ejectedId === myPlayerId) {
+          vibrate(350);
+          showToast('You were ejected! Now a Free Ghost.');
+        } else if (msg.ejectedName) {
+          showToast(
+            msg.wasDefector
+              ? `${msg.ejectedName} WAS a Defector! +1 Shield`
+              : `${msg.ejectedName} was innocent! Distrust!`,
+          );
+        } else {
+          showToast('Audit skipped — no one ejected.');
+        }
         return;
       }
       case 'snapshot': {
@@ -289,8 +404,8 @@ const socket = new PlaySocketClient({
         } else if (msg.chaos) {
           vibrate([40, 30, 40]);
           showToast(`CHAOS TIE-BREAK: ${msg.action.toUpperCase()}`);
-        } else if (msg.scoreDelta > 0) {
-          showToast(`+${msg.scoreDelta} pts`);
+        } else if (msg.scoreDelta >= 10) {
+          showToast(`+${msg.scoreDelta} pts!`);
         }
         return;
       }
@@ -350,10 +465,24 @@ joinForm.addEventListener('submit', (ev) => {
 for (const btn of actionButtons) {
   btn.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
-    if (!latestSnap || latestSnap.phase !== 'act1' || latestSnap.paused || !latestSnap.alive) return;
+    if (
+      !latestSnap ||
+      (latestSnap.phase !== 'act1' && latestSnap.phase !== 'act2' && latestSnap.phase !== 'act3') ||
+      latestSnap.paused ||
+      !latestSnap.alive ||
+      latestSnap.isFreeGhost
+    ) {
+      return;
+    }
+    const now = performance.now();
+    if (latestSnap.distrustRemainingMs > 0 && now - lastVoteSentAt < DISTRUST_VOTE_DELAY_MS) {
+      showToast('Distrust active — voting slowed!');
+      return;
+    }
     const action = btn.dataset.action as ActionType;
     if (action === 'dash' && latestSnap.dashCharges <= 0) return;
 
+    lastVoteSentAt = now;
     pressedAction = action;
     for (const b of actionButtons) {
       b.classList.toggle('pressed', b === btn);
@@ -366,6 +495,19 @@ for (const btn of actionButtons) {
     });
   });
 }
+
+btnAuditSkip.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  if (!latestSnap?.activeAudit) return;
+  socket.send({ t: 'audit_vote', auditId: latestSnap.activeAudit.auditId, targetId: null });
+});
+
+window.setInterval(() => {
+  if (!views.audit.classList.contains('hidden') && auditEndsAtLocal > 0) {
+    const secs = Math.max(0, Math.ceil((auditEndsAtLocal - (Date.now() + auditClockOffsetMs)) / 1000));
+    auditCountdown.textContent = `${secs}s`;
+  }
+}, 250);
 
 btnDouble.addEventListener('pointerdown', (ev) => {
   ev.preventDefault();

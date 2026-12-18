@@ -30,8 +30,11 @@ describe('protocol schemas', () => {
       team: 'red',
       hearts: 3,
       maxHearts: 3,
+      shield: 0,
       dashCharges: 2,
       alive: true,
+      distrustRemainingMs: 0,
+      isFreeGhost: false,
       playerCount: 12,
       teamVotes: { jump: 60, slide: 20, hold: 20, dash: 0, collect: 0 },
       myVote: 'jump',
@@ -42,8 +45,12 @@ describe('protocol schemas', () => {
       },
       chips: 1,
       score: 40,
+      activeAudit: null,
     });
     expect(parsed.success).toBe(true);
+    expect(
+      ClientPlayMessageSchema.safeParse({ t: 'audit_vote', auditId: 1, targetId: 'p2' }).success,
+    ).toBe(true);
   });
 
   it('validates projector frame and host commands', () => {
@@ -70,6 +77,7 @@ describe('protocol schemas', () => {
           green: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },
         },
         ticker: [],
+        auditPanel: null,
       }).success,
     ).toBe(true);
 

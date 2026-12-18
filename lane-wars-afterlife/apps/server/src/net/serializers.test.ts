@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createRng } from '../engine/rng.js';
+import { openAudit, recordAuditVote } from '../engine/audit.js';
 import { addPlayerToRoom, createRoomState, startMatch } from '../engine/phases.js';
-import { serializeProjector, serializePhone } from './serializers.js';
+import { createRng } from '../engine/rng.js';
+import { serializePhone, serializeProjector } from './serializers.js';
 
 describe('serializer hidden-info leak tests', () => {
   it('never leaks defector, glitched, seed, token, or other player info to crew phones', () => {
@@ -28,10 +29,7 @@ describe('serializer hidden-info leak tests', () => {
       expect(payload).not.toBeNull();
       const json = JSON.stringify(payload);
 
-      // Must fit comfortably within the 1 KB per-player payload budget.
       expect(Buffer.byteLength(json, 'utf8')).toBeLessThan(1024);
-
-      // Never contains role, glitched status, seed, or any secret tokens.
       expect(payload!.role).toBeUndefined();
       expect(json).not.toContain('defector');
       expect(json).not.toContain('wasGlitched');
@@ -40,7 +38,6 @@ describe('serializer hidden-info leak tests', () => {
         expect(json).not.toContain(defector.displayName);
       }
 
-      // Scout windows must never contain obstacle kind names.
       if (payload!.window.kind === 'scout') {
         expect(json).not.toContain('barrier_jump');
         expect(json).not.toContain('overhead_slide');
@@ -48,7 +45,6 @@ describe('serializer hidden-info leak tests', () => {
       }
     }
 
-    // Defector receives only their own defector role flag, never other defectors' names.
     const firstDefector = defectorPlayers[0]!;
     const defPayload = serializePhone(room, firstDefector.id, 1000);
     expect(defPayload!.role).toBe('defector');
@@ -56,6 +52,39 @@ describe('serializer hidden-info leak tests', () => {
     for (const otherDef of defectorPlayers.slice(1)) {
       expect(defJson).not.toContain(otherDef.displayName);
     }
+  });
+
+  it('never leaks roles or other players audit votes during Act II active audits', () => {
+    const rng = createRng(55);
+    let room = createRoomState(55, 'AUDL');
+    for (let i = 0; i < 60; i += 1) {
+      room = addPlayerToRoom(room, {
+        id: `p${i}`,
+        displayName: `Student${i}`,
+        token: `tok_${i}`,
+        isBot: false,
+        nowMs: 0,
+      }).state;
+    }
+    room = startMatch(room, rng);
+    room = { ...room, phase: 'act2' };
+    room = openAudit(room);
+
+    const redCrew = Array.from(room.players.values()).filter(
+      (p) => p.team === 'red' && p.role === 'crew',
+    );
+    const redDef = Array.from(room.players.values()).find(
+      (p) => p.team === 'red' && p.role === 'defector',
+    )!;
+    room = recordAuditVote(room, redDef.id, room.activeAudit!.auditId, redCrew[0]!.id);
+    room = recordAuditVote(room, redCrew[1]!.id, room.activeAudit!.auditId, redDef.id);
+
+    const crewView = serializePhone(room, redCrew[0]!.id, 5000);
+    const crewJson = JSON.stringify(crewView);
+    expect(Buffer.byteLength(crewJson, 'utf8')).toBeLessThan(1024);
+    expect(crewJson).not.toContain('defector');
+    expect(crewJson).not.toContain(redDef.id);
+    expect(crewView!.activeAudit?.myTargetId).toBeNull();
   });
 
   it('never leaks private roles, glitch flags, or tokens to projector', () => {

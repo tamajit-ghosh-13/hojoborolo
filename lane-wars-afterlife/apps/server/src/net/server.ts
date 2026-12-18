@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   ClientPlayMessageSchema,
@@ -17,14 +17,20 @@ import {
   type EndMessage,
 } from '@lane-wars/shared';
 import { WebSocket, WebSocketServer } from 'ws';
+import {
+  getAuditCandidatesForTeam,
+  openAudit,
+  recordAuditVote,
+  type AuditTeamOutcome,
+} from '../engine/audit.js';
 import { recordVote } from '../engine/beat.js';
 import {
   addPlayerToRoom,
-  buildLeaderboard,
   createRoomState,
   endMatch,
   generateRoomCode,
   removePlayerFromRoom,
+  skipCurrentAct,
   startMatch,
   stepSimulation,
   type RoomState,
@@ -200,12 +206,51 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     }
   }
 
-  function broadcastAllPhonesSnapshot(): void {
+  function broadcastAllPhonesSnapshot(includeAuditCandidates = false): void {
     const now = Date.now();
     const shared = buildSharedTickCache(room);
     for (const [playerId, ws] of playerSockets) {
-      const snap = serializePhone(room, playerId, now, shared);
+      const snap = serializePhone(room, playerId, now, shared, includeAuditCandidates);
       if (snap) sendJson(ws, snap);
+    }
+  }
+
+  function broadcastAuditOpen(): void {
+    const audit = room.activeAudit;
+    if (!audit) return;
+    const now = Date.now();
+    const endsAt = now + Math.max(0, audit.endsAtMs - room.elapsedMs);
+    for (const [playerId, ws] of playerSockets) {
+      const player = room.players.get(playerId);
+      if (!player || player.isFreeGhost || !room.runners[player.team].alive) continue;
+      sendJson(ws, {
+        t: 'audit_open',
+        auditId: audit.auditId,
+        endsAt,
+        serverTime: now,
+        candidates: getAuditCandidatesForTeam(room.players, player.team, player.id),
+      });
+    }
+  }
+
+  function broadcastAuditResults(outcomes: readonly AuditTeamOutcome[]): void {
+    if (outcomes.length === 0) return;
+    const byTeam = new Map(outcomes.map((o) => [o.team, o]));
+    for (const [playerId, ws] of playerSockets) {
+      const player = room.players.get(playerId);
+      if (!player) continue;
+      const outcome = byTeam.get(player.team);
+      if (!outcome) continue;
+      sendJson(ws, {
+        t: 'audit_result',
+        auditId: outcome.auditId,
+        team: outcome.team,
+        ejectedId: outcome.ejectedId,
+        ejectedName: outcome.ejectedName,
+        wasDefector: outcome.wasDefector,
+        shieldGranted: outcome.shieldGranted,
+        distrusted: outcome.distrusted,
+      });
     }
   }
 
@@ -308,7 +353,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
                   leaderboard: room.revealCache.leaderboard.slice(0, 15),
                 });
               } else {
-                const snap = serializePhone(room, existing.id, now);
+                const snap = serializePhone(room, existing.id, now, undefined, true);
                 if (snap) sendJson(ws, snap);
               }
               broadcastHost();
@@ -333,7 +378,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
 
           const usedNames = new Set(Array.from(room.players.values(), (p) => p.displayName.toLowerCase()));
           const displayName = deduplicateNickname(nickRes.displayName, usedNames);
-          const playerId = randomUUID();
+          const playerId = randomBytes(4).toString('hex');
           const token = auth.sign(playerId, room.roomCode);
 
           const added = addPlayerToRoom(room, {
@@ -355,7 +400,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             displayName: added.player.displayName,
             roomCode: room.roomCode,
           });
-          const snap = serializePhone(room, playerId, now);
+          const snap = serializePhone(room, playerId, now, undefined, true);
           if (snap) sendJson(ws, snap);
           broadcastHost();
           return;
@@ -368,6 +413,17 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           room = recordVote(room, meta.playerId, msg.beat, msg.action, Boolean(msg.double));
           const snap = serializePhone(room, meta.playerId, now);
           if (snap) sendJson(ws, snap);
+          return;
+        }
+
+        case 'audit_vote': {
+          if (!meta.playerId) return;
+          const p = room.players.get(meta.playerId);
+          if (p) p.lastSeenAt = now;
+          room = recordAuditVote(room, meta.playerId, msg.auditId, msg.targetId);
+          const snap = serializePhone(room, meta.playerId, now);
+          if (snap) sendJson(ws, snap);
+          broadcastProjector();
           return;
         }
 
@@ -452,6 +508,23 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           broadcastProjector();
           broadcastHost();
           return;
+        case 'skip_act':
+          room = skipCurrentAct(room);
+          if (room.phase === 'epilogue') {
+            broadcastEndAndReveal();
+          } else {
+            broadcastAllPhonesSnapshot();
+          }
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'force_audit':
+          room = openAudit(room);
+          broadcastAuditOpen();
+          broadcastAllPhonesSnapshot();
+          broadcastProjector();
+          broadcastHost();
+          return;
         case 'end':
           room = endMatch(room);
           broadcastEndAndReveal();
@@ -522,6 +595,22 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
 
     const tick = stepSimulation(room, deltaMs, rng);
     room = tick.state;
+
+    if (tick.auditOpened) {
+      broadcastAuditOpen();
+      broadcastAllPhonesSnapshot();
+    }
+
+    if (tick.auditOutcomes.length > 0) {
+      broadcastAuditResults(tick.auditOutcomes);
+      broadcastAllPhonesSnapshot();
+      broadcastHost();
+    }
+
+    if (tick.phaseChangedTo && !tick.matchEnded) {
+      broadcastAllPhonesSnapshot();
+      broadcastHost();
+    }
 
     if (tick.beatResolved) {
       for (const outcome of tick.playerOutcomes) {

@@ -12,7 +12,7 @@ All messages are JSON over WebSocket. Every message has `t` (type). Schemas live
 |---|---|---|
 | `join` | `code`, `nick`, `token?`, `isBot?` | token present means reconnect |
 | `vote` | `beat`, `action` (`jump`,`slide`,`hold`,`dash`,`collect`), `double?` | one per beat, last wins |
-| `accuse` | `audit`, `target` or `skip` | only during audit (Act II) |
+| `audit_vote` | `auditId`, `targetId` (string or `null` to skip) | only during active audit |
 | `haunt` | `lane`, `hazard` | ghosts only (Ghost Legion) |
 | `ping` | `ts` | heartbeat |
 
@@ -20,10 +20,10 @@ All messages are JSON over WebSocket. Every message has `t` (type). Schemas live
 | `t` | Fields | Notes |
 |---|---|---|
 | `welcome` | `playerId`, `token`, `team`, `displayName`, `roomCode` | role is not included |
-| `snapshot` | `phase`, `beat`, `beatEndsAt`, `serverTime`, `paused`, `team`, `hearts`, `maxHearts`, `dashCharges`, `alive`, `playerCount`, `teamVotes`, `myVote`, `myDouble`, `window` (typed by window kind), `chips`, `score`, `role?` | `role: 'defector'` only for self if Defector; never sent for Crew/Glitched |
+| `snapshot` | `phase`, `beat`, `beatEndsAt`, `serverTime`, `paused`, `team`, `hearts`, `maxHearts`, `shield`, `dashCharges`, `alive`, `distrustRemainingMs`, `isFreeGhost`, `playerCount`, `teamVotes`, `myVote`, `myDouble`, `window` (typed by window kind), `chips`, `score`, `role?`, `activeAudit` | `role: 'defector'` only for self if Defector; never sent for Crew/Glitched |
 | `beat_result` | `beat`, `action`, `safeAction`, `damage`, `scoreDelta`, `chaos?` | team-level + own score delta |
-| `audit_open` | `audit`, `candidates[]`, `endsAt` | candidates are teammates, names only (Act II) |
-| `audit_result` | `ejected?`, `wasDefector?` | revealed after the audit (Act II) |
+| `audit_open` | `auditId`, `endsAt`, `serverTime`, `candidates[]` | candidates are living non-ejected teammates (`playerId`, `displayName` only) |
+| `audit_result` | `auditId`, `team`, `ejectedId`, `ejectedName`, `wasDefector`, `shieldGranted`, `distrusted` | revealed after the audit resolves |
 | `ghost_state` | `energy`, `cooldowns`, `lanes[]`, `comboHint?` | ghosts only (Ghost Legion) |
 | `notice` | `kind` (`info`,`warn`,`chaos`), `text` | toasts |
 | `end` | `score`, `role`, `wasGlitched`, `rank`, `totalPlayers`, `winningTeam`, `awards[]`, `leaderboard[]` | full reveal for self |
@@ -31,7 +31,7 @@ All messages are JSON over WebSocket. Every message has `t` (type). Schemas live
 | `error` | `code`, `msg` | |
 
 ## Server to projector (`/projector`)
-`frame` (15 Hz): `t`, `serverTime`, `phase`, `beat`, `beatProgress`, `elapsedMs`, `paused`, `roomCode`, `joinUrl`, `playerCount`, `teamCounts`, `mute`, `reduceMotion`, `runners[]` (`team`, `laneIndex`, `hearts`, `maxHearts`, `dashCharges`, `alive`, `state`, `distance`, `lastAction`), `obstacles[]` (`id`, `team`, `beat`, `kind`, `progress`), `votes` per team as percentages, `ticker[]`, `overlay?`. Public information only.
+`frame` (15 Hz): `t`, `serverTime`, `phase`, `beat`, `beatProgress`, `elapsedMs`, `paused`, `roomCode`, `joinUrl`, `playerCount`, `teamCounts`, `mute`, `reduceMotion`, `runners[]` (`team`, `laneIndex`, `hearts`, `maxHearts`, `shield`, `dashCharges`, `alive`, `distrusted`, `state`, `distance`, `lastAction`), `obstacles[]` (`id`, `team`, `beat`, `kind`, `progress`), `votes` per team as percentages, `ticker[]`, `auditPanel`, `overlay?`. Public information only.
 
 Other: `audit_panel`, `death`, `combo`, `reveal` (`winningTeam`, `defectors[]`, `awards[]`, `leaderboard[]`), `awards`.
 

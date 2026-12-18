@@ -88,6 +88,25 @@ describe('WebSocket end-to-end vertical slice', () => {
     );
     expect(votedSnap.myVote).toBe('jump');
 
+    // Force an audit via host and verify audit_open + audit_vote ack.
+    const auditOpenPromise = waitForMessage<Extract<ServerPlayMessage, { t: 'audit_open' }>>(
+      reconnected,
+      (m) => (m as { t?: string }).t === 'audit_open',
+    );
+    hostWs.send(JSON.stringify({ t: 'host_cmd', cmd: 'force_audit' }));
+    const auditOpen = await auditOpenPromise;
+    expect(auditOpen.candidates.length).toBeGreaterThan(0);
+
+    const auditSnapPromise = waitForMessage<Extract<ServerPlayMessage, { t: 'snapshot' }>>(
+      reconnected,
+      (m) =>
+        (m as { t?: string; activeAudit?: { myTargetId?: string | null } | null }).t === 'snapshot' &&
+        (m as { activeAudit?: { myTargetId?: string | null } | null }).activeAudit?.myTargetId === 'skip',
+    );
+    reconnected.send(JSON.stringify({ t: 'audit_vote', auditId: auditOpen.auditId, targetId: null }));
+    const auditSnap = await auditSnapPromise;
+    expect(auditSnap.activeAudit?.myTargetId).toBe('skip');
+
     // End match via host -> phone gets end, projector gets reveal.
     const endPromise = waitForMessage<Extract<ServerPlayMessage, { t: 'end' }>>(
       reconnected,

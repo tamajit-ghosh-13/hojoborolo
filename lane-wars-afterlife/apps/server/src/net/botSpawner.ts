@@ -56,6 +56,8 @@ export class LocalBotManager {
       this.sockets.push(ws);
 
       let lastVotedBeat = -1;
+      let lastAuditId = -1;
+      let isDefector = false;
 
       ws.on('open', () => {
         ws.send(JSON.stringify({ t: 'join', code: roomCode, nick, isBot: true }));
@@ -68,24 +70,39 @@ export class LocalBotManager {
         } catch {
           return;
         }
-        if (msg.t === 'snapshot' && msg.phase === 'act1' && !msg.paused && msg.alive) {
-          if (msg.beat === lastVotedBeat) return;
-          lastVotedBeat = msg.beat;
-          const action = chooseActionFromSnapshot(msg, botIndex);
-          if (action) {
-            const delay = 120 + Math.floor(Math.random() * 450);
-            setTimeout(() => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    t: 'vote',
-                    beat: msg.beat,
-                    action,
-                    double: msg.chips > 0 && Math.random() < 0.15,
-                  }),
-                );
-              }
-            }, delay);
+        if (msg.t === 'audit_open' && msg.auditId !== lastAuditId && msg.candidates.length > 0) {
+          lastAuditId = msg.auditId;
+          const pick =
+            Math.random() < 0.35
+              ? null
+              : msg.candidates[Math.floor(Math.random() * msg.candidates.length)]!.playerId;
+          setTimeout(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ t: 'audit_vote', auditId: msg.auditId, targetId: pick }));
+            }
+          }, 800 + Math.floor(Math.random() * 4000));
+        }
+        if (msg.t === 'snapshot') {
+          if (msg.role === 'defector') isDefector = true;
+          const running = msg.phase === 'act1' || msg.phase === 'act2' || msg.phase === 'act3';
+          if (running && !msg.paused && msg.alive && !msg.isFreeGhost && msg.beat !== lastVotedBeat) {
+            lastVotedBeat = msg.beat;
+            const action = chooseActionFromSnapshot(msg, isDefector ? botIndex + 1 : botIndex);
+            if (action) {
+              const delay = 120 + Math.floor(Math.random() * 450);
+              setTimeout(() => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(
+                    JSON.stringify({
+                      t: 'vote',
+                      beat: msg.beat,
+                      action,
+                      double: msg.chips > 0 && Math.random() < 0.15,
+                    }),
+                  );
+                }
+              }, delay);
+            }
           }
         }
       });

@@ -57,11 +57,44 @@ export const SCOUT_LOOKAHEAD_MS = 2500;
 /** How many beats ahead Oracle window checks for the next obstacle. */
 export const ORACLE_LOOKAHEAD_BEATS = 3;
 
-/** Act I duration in seconds before transitioning to Epilogue (Slice 1). */
+/** Act I duration in seconds before transitioning to The Drop. */
 export const ACT_I_DURATION_S = 150;
 
 /** Total beats in Act I, derived from duration and beat interval. */
 export const ACT_I_TOTAL_BEATS = Math.ceil((ACT_I_DURATION_S * 1000) / BEAT_MS);
+
+/** Brief dramatic flash duration for "SABOTAGE DETECTED" between Act I and Act II. */
+export const THE_DROP_DURATION_S = 4;
+
+/** Act II ("The Hunt") duration in seconds. */
+export const ACT_II_DURATION_S = 240;
+
+/** Act III ("Sudden Death") duration in seconds. */
+export const ACT_III_DURATION_S = 90;
+
+/** How often Audits open during Act II / Act III, in seconds. */
+export const AUDIT_EVERY_S = 75;
+
+/** How long players have to vote during an Audit, in seconds. */
+export const AUDIT_DURATION_S = 15;
+
+/** Duration of the Distrust debuff after ejecting an innocent Crew player, in seconds. */
+export const DISTRUST_DURATION_S = 15;
+
+/** Vote cooldown / slower vote delay applied to a team under Distrust, in milliseconds. */
+export const DISTRUST_VOTE_DELAY_MS = 450;
+
+/** Bonus points awarded to each accuser who voted for an ejected Defector. */
+export const AUDIT_ACCUSE_BONUS = 40;
+
+/** Penalty subtracted from a Defector's score when caught and ejected. */
+export const DEFECTOR_EJECT_PENALTY = 50;
+
+/** Influence bonus awarded to a Defector when their team follows a misleading vote. */
+export const DEFECTOR_INFLUENCE_BONUS = 10;
+
+/** Maximum heart-shields a team runner can hold from catching Defectors. */
+export const MAX_SHIELD = 2;
 
 /** Stagger duration after taking a hit, in milliseconds. */
 export const STAGGER_MS = 800;
@@ -104,7 +137,7 @@ export const DEFECTOR_HEART_LOSS_BONUS = 45;
 export const DEFECTOR_MISLEAD_BONUS = 12;
 
 /** Probability an obstacle spawns on a given lane/beat during Act I. */
-export const OBSTACLE_SPAWN_RATE = 0.52;
+export const OBSTACLE_SPAWN_RATE = 0.44;
 
 /** Share of spawned road beats that are coin lines instead of hazards. */
 export const COIN_LINE_SHARE = 0.25;
