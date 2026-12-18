@@ -7,6 +7,23 @@ export const WindowKindSchema = z.enum(['eyes', 'scout', 'oracle', 'blind']);
 export const RoleKindSchema = z.enum(['crew', 'defector']);
 export const PhaseKindSchema = z.enum(['lobby', 'act1', 'the_drop', 'act2', 'act3', 'epilogue']);
 export const ObstacleKindSchema = z.enum(['barrier_jump', 'overhead_slide', 'coin_line']);
+export const BaseHazardKindSchema = z.enum([
+  'pothole',
+  'banana',
+  'fake_coin',
+  'dhaka',
+  'jhumka',
+  'tram',
+]);
+export const HazardKindSchema = z.enum([
+  'pothole',
+  'banana',
+  'fake_coin',
+  'dhaka',
+  'jhumka',
+  'tram',
+  'tram_rush',
+]);
 export const RunnerAnimStateSchema = z.enum([
   'run',
   'jump',
@@ -39,6 +56,12 @@ export const AuditVoteMessageSchema = z.object({
   targetId: z.string().min(1).nullable(),
 });
 
+export const HauntMessageSchema = z.object({
+  t: z.literal('haunt'),
+  lane: TeamIdSchema,
+  hazard: BaseHazardKindSchema,
+});
+
 export const PingMessageSchema = z.object({
   t: z.literal('ping'),
   ts: z.number().finite(),
@@ -48,6 +71,7 @@ export const ClientPlayMessageSchema = z.discriminatedUnion('t', [
   JoinMessageSchema,
   VoteMessageSchema,
   AuditVoteMessageSchema,
+  HauntMessageSchema,
   PingMessageSchema,
 ]);
 
@@ -113,7 +137,14 @@ export const LeaderboardEntrySchema = z.object({
 });
 
 export const AwardEntrySchema = z.object({
-  id: z.enum(['most_trusted', 'biggest_betrayer', 'contrarian_genius', 'cursed_eyes', 'last_runner']),
+  id: z.enum([
+    'most_trusted',
+    'biggest_betrayer',
+    'ghost_of_the_night',
+    'contrarian_genius',
+    'cursed_eyes',
+    'last_runner',
+  ]),
   title: z.string(),
   winnerName: z.string(),
   team: TeamIdSchema,
@@ -230,12 +261,66 @@ export const AuditResultMessageSchema = z.object({
   distrusted: z.boolean(),
 });
 
+const HazardCooldownsSchema = z.object({
+  pothole: z.number().min(0),
+  banana: z.number().min(0),
+  fake_coin: z.number().min(0),
+  dhaka: z.number().min(0),
+  jhumka: z.number().min(0),
+  tram: z.number().min(0),
+});
+
+export const GhostStateMessageSchema = z.object({
+  t: z.literal('ghost_state'),
+  energy: z.number().min(0),
+  maxEnergy: z.number().min(1),
+  cooldowns: HazardCooldownsSchema,
+  livingLanes: z.object({
+    red: z.boolean(),
+    blue: z.boolean(),
+    green: z.boolean(),
+  }),
+  hauntPoints: z.number().min(0),
+  legionPoints: z.number().min(0),
+  revivalCost: z.number().min(1),
+  canRevive: z.boolean(),
+  comboHint: TeamIdSchema.nullable(),
+});
+
+export type GhostStateMessage = z.infer<typeof GhostStateMessageSchema>;
+
+export const HauntAckMessageSchema = z.object({
+  t: z.literal('haunt_ack'),
+  ok: z.boolean(),
+  lane: TeamIdSchema,
+  hazard: HazardKindSchema,
+  energy: z.number().min(0),
+  reason: z.string().optional(),
+});
+
+export const PhoneComboMessageSchema = z.object({
+  t: z.literal('combo'),
+  lane: TeamIdSchema,
+  contributors: z.number().int().min(1),
+  bonusPoints: z.number().min(0),
+});
+
+export const PhoneRevivalMessageSchema = z.object({
+  t: z.literal('revival'),
+  team: TeamIdSchema,
+  hearts: z.number().int().min(1),
+});
+
 export const ServerPlayMessageSchema = z.discriminatedUnion('t', [
   WelcomeMessageSchema,
   SnapshotMessageSchema,
   BeatResultMessageSchema,
   AuditOpenMessageSchema,
   AuditResultMessageSchema,
+  GhostStateMessageSchema,
+  HauntAckMessageSchema,
+  PhoneComboMessageSchema,
+  PhoneRevivalMessageSchema,
   NoticeMessageSchema,
   EndMessageSchema,
   PongMessageSchema,
@@ -283,6 +368,14 @@ export const ProjectorAuditPanelSchema = z.object({
   }),
 });
 
+export const ProjectorGhostHazardSchema = z.object({
+  id: z.string(),
+  lane: TeamIdSchema,
+  hazard: HazardKindSchema,
+  telegraphRemainingMs: z.number().min(0),
+  isCombo: z.boolean(),
+});
+
 export const ProjectorFrameMessageSchema = z.object({
   t: z.literal('frame'),
   serverTime: z.number(),
@@ -299,10 +392,16 @@ export const ProjectorFrameMessageSchema = z.object({
     blue: z.number().int().min(0),
     green: z.number().int().min(0),
   }),
+  ghostCounts: z.object({
+    red: z.number().int().min(0),
+    blue: z.number().int().min(0),
+    green: z.number().int().min(0),
+  }),
   mute: z.boolean(),
   reduceMotion: z.boolean(),
   runners: z.array(ProjectorRunnerSchema),
   obstacles: z.array(ProjectorObstacleSchema),
+  hauntHazards: z.array(ProjectorGhostHazardSchema),
   votes: z.object({
     red: ActionVotesSchema,
     blue: ActionVotesSchema,
@@ -312,11 +411,32 @@ export const ProjectorFrameMessageSchema = z.object({
   auditPanel: ProjectorAuditPanelSchema.nullable(),
   overlay: z
     .object({
-      kind: z.enum(['chaos', 'phase', 'hit', 'audit']),
+      kind: z.enum(['chaos', 'phase', 'hit', 'audit', 'combo', 'revival']),
       text: z.string(),
       team: TeamIdSchema.optional(),
     })
     .optional(),
+});
+
+export const ProjectorHazardSpawnedMessageSchema = z.object({
+  t: z.literal('hazard_spawned'),
+  id: z.string(),
+  lane: TeamIdSchema,
+  hazard: HazardKindSchema,
+  telegraphMs: z.number().min(0),
+  isCombo: z.boolean(),
+});
+
+export const ProjectorComboMessageSchema = z.object({
+  t: z.literal('combo'),
+  lane: TeamIdSchema,
+  contributors: z.number().int().min(1),
+});
+
+export const ProjectorRevivalMessageSchema = z.object({
+  t: z.literal('revival'),
+  team: TeamIdSchema,
+  hearts: z.number().int().min(1),
 });
 
 export const DefectorRevealSchema = z.object({
@@ -338,6 +458,9 @@ export const ProjectorRevealMessageSchema = z.object({
 
 export const ServerProjectorMessageSchema = z.discriminatedUnion('t', [
   ProjectorFrameMessageSchema,
+  ProjectorHazardSpawnedMessageSchema,
+  ProjectorComboMessageSchema,
+  ProjectorRevivalMessageSchema,
   ProjectorRevealMessageSchema,
 ]);
 

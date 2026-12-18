@@ -12,6 +12,10 @@ export type PhaseKind = 'lobby' | 'act1' | 'the_drop' | 'act2' | 'act3' | 'epilo
 
 export type ObstacleKind = 'barrier_jump' | 'overhead_slide' | 'coin_line';
 
+export type BaseHazardKind = 'pothole' | 'banana' | 'fake_coin' | 'dhaka' | 'jhumka' | 'tram';
+
+export type HazardKind = BaseHazardKind | 'tram_rush';
+
 export type RunnerAnimState = 'run' | 'jump' | 'slide' | 'dash' | 'collect' | 'stagger' | 'dead';
 
 export interface WindowObstacleCue {
@@ -46,7 +50,13 @@ export interface LeaderboardEntry {
 }
 
 export interface AwardEntry {
-  id: 'most_trusted' | 'biggest_betrayer' | 'contrarian_genius' | 'cursed_eyes' | 'last_runner';
+  id:
+    | 'most_trusted'
+    | 'biggest_betrayer'
+    | 'ghost_of_the_night'
+    | 'contrarian_genius'
+    | 'cursed_eyes'
+    | 'last_runner';
   title: string;
   winnerName: string;
   team: TeamId;
@@ -106,6 +116,14 @@ export interface ProjectorObstacle {
   beat: number;
   kind: ObstacleKind;
   progress: number;
+}
+
+export interface ProjectorGhostHazard {
+  id: string;
+  lane: TeamId;
+  hazard: HazardKind;
+  telegraphRemainingMs: number;
+  isCombo: boolean;
 }
 
 export interface HostPlayerSummary {

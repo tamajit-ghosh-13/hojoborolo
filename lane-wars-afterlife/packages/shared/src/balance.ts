@@ -19,7 +19,7 @@ export const PROJECTOR_HZ = 15;
 export const PROJECTOR_INTERVAL_MS = Math.floor(1000 / PROJECTOR_HZ);
 
 /** Starting and maximum hearts per team runner. */
-export const HEARTS = 3;
+export const HEARTS = 4;
 
 /** Starting dash charges per team runner. */
 export const DASH_CHARGES_START = 2;
@@ -96,6 +96,68 @@ export const DEFECTOR_INFLUENCE_BONUS = 10;
 /** Maximum heart-shields a team runner can hold from catching Defectors. */
 export const MAX_SHIELD = 2;
 
+/** Maximum Spook Energy a Ghost player can store. */
+export const SPOOK_MAX = 100;
+
+/** Starting Spook Energy when becoming a Ghost. */
+export const SPOOK_START = 40;
+
+/** Spook Energy regenerated per second. */
+export const SPOOK_REGEN_PER_S = 9;
+
+/** Act III Sudden Death Spook Energy regen multiplier. */
+export const SPOOK_ACT3_MULTIPLIER = 1.5;
+
+/** Fair telegraph warning duration before a Ghost hazard goes live, in milliseconds. */
+export const HAUNT_TELEGRAPH_MS = 800;
+
+/** Spook Energy cost per Ghost hazard type. */
+export const HAUNT_COSTS = {
+  pothole: 16,
+  banana: 12,
+  fake_coin: 18,
+  dhaka: 20,
+  jhumka: 24,
+  tram: 38,
+} as const;
+
+/** Per-hazard cooldown in milliseconds. */
+export const HAUNT_COOLDOWNS_MS = {
+  pothole: 2400,
+  banana: 1800,
+  fake_coin: 2600,
+  dhaka: 2800,
+  jhumka: 3200,
+  tram: 6000,
+} as const;
+
+/** Time window inside which multiple Ghost hazards on the same lane merge into Tram Rush. */
+export const COMBO_WINDOW_MS = 2000;
+
+/** Minimum distinct Ghost contributors required to trigger a Combo Haunt. */
+export const COMBO_MIN_GHOSTS = 5;
+
+/** Base Haunt Points for dealing heart damage, slowdown, combo bonus, or wasted hazard. */
+export const HAUNT_DAMAGE_POINTS = 35;
+export const HAUNT_SLOWDOWN_POINTS = 15;
+export const HAUNT_WASTE_PENALTY = 5;
+export const COMBO_BONUS_POINTS = 30;
+
+/** Comeback scoring multiplier for dead teams' Ghost Legion. */
+export const GHOST_MULTIPLIER = 1.5;
+
+/** First-90-seconds scoring multiplier for ejected Free Ghosts. */
+export const FREE_GHOST_BONUS = 2.0;
+
+/** Window duration in seconds for the Free Ghost x2 bonus. */
+export const FREE_GHOST_BONUS_DURATION_S = 90;
+
+/** Pooled Legion Haunt Points required to revive a fallen team runner with 1 heart. */
+export const REVIVAL_COST = 450;
+
+/** Maximum haunt messages per second accepted per Ghost socket. */
+export const MAX_HAUNTS_PER_S = 3;
+
 /** Stagger duration after taking a hit, in milliseconds. */
 export const STAGGER_MS = 800;
 
@@ -137,7 +199,7 @@ export const DEFECTOR_HEART_LOSS_BONUS = 45;
 export const DEFECTOR_MISLEAD_BONUS = 12;
 
 /** Probability an obstacle spawns on a given lane/beat during Act I. */
-export const OBSTACLE_SPAWN_RATE = 0.44;
+export const OBSTACLE_SPAWN_RATE = 0.34;
 
 /** Share of spawned road beats that are coin lines instead of hazards. */
 export const COIN_LINE_SHARE = 0.25;

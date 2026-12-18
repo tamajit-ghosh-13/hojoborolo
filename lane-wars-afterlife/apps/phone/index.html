@@ -113,6 +113,44 @@
         </div>
       </section>
 
+      <section id="view-ghost" class="view hidden">
+        <div class="top-bar">
+          <span id="ghost-team-badge" class="team-badge"></span>
+          <span id="ghost-mode-pill" class="ghost-badge">GHOST</span>
+          <span id="ghost-score" class="score-pill">0 pts</span>
+        </div>
+
+        <div class="card ghost-status-card">
+          <div class="window-header">
+            <span class="window-title">SPOOK ENERGY</span>
+            <span id="ghost-energy-label" class="beat-pill">40 / 100</span>
+          </div>
+          <div class="energy-track">
+            <div id="ghost-energy-fill" class="energy-fill"></div>
+          </div>
+          <div id="ghost-revive-row" class="revive-row hidden">
+            <span id="ghost-revive-label">Legion Revival: 0 / 400</span>
+          </div>
+          <div id="ghost-combo-hint" class="combo-hint hidden">COMBO BUILDING!</div>
+        </div>
+
+        <div class="controls-dock">
+          <div class="lane-selector" id="ghost-lanes">
+            <button type="button" class="lane-btn" data-lane="red">● RED</button>
+            <button type="button" class="lane-btn" data-lane="blue">■ BLUE</button>
+            <button type="button" class="lane-btn" data-lane="green">▲ GREEN</button>
+          </div>
+          <div class="hazard-grid" id="ghost-hazards">
+            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>14</span></button>
+            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>18</span></button>
+            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>22</span></button>
+            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>26</span></button>
+            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>30</span></button>
+            <button type="button" class="haz-btn" data-hazard="tram">🚋 Tram <span>38</span></button>
+          </div>
+        </div>
+      </section>
+
       <section id="view-result" class="view hidden">
         <div class="card result-card">
           <div class="eyebrow">MATCH OVER</div>

@@ -10,15 +10,15 @@ export function createRateBucket(nowMs: number): RateBucket {
 }
 
 /**
- * Allows at most RATE_LIMIT_PER_S inbound messages per 1-second window.
+ * Allows at most `limit` inbound messages per 1-second window.
  */
-export function allowMessage(bucket: RateBucket, nowMs: number): boolean {
+export function allowMessage(bucket: RateBucket, nowMs: number, limit = RATE_LIMIT_PER_S): boolean {
   if (nowMs - bucket.windowStartMs >= 1000) {
     bucket.windowStartMs = nowMs;
     bucket.count = 1;
     return true;
   }
-  if (bucket.count >= RATE_LIMIT_PER_S) {
+  if (bucket.count >= limit) {
     return false;
   }
   bucket.count += 1;

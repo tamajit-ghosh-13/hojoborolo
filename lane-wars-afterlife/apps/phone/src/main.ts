@@ -1,9 +1,12 @@
 import {
   DISTRUST_VOTE_DELAY_MS,
+  HAUNT_COSTS,
   TEAM_META,
   type ActionType,
   type AuditCandidate,
+  type BaseHazardKind,
   type EndMessage,
+  type GhostStateMessage,
   type ServerPlayMessage,
   type SnapshotMessage,
   type TeamId,
@@ -30,6 +33,7 @@ const views = {
   lobby: el<HTMLElement>('view-lobby'),
   runner: el<HTMLElement>('view-runner'),
   audit: el<HTMLElement>('view-audit'),
+  ghost: el<HTMLElement>('view-ghost'),
   result: el<HTMLElement>('view-result'),
 };
 
@@ -65,8 +69,20 @@ const resultRole = el<HTMLElement>('result-role');
 const resultAwards = el<HTMLElement>('result-awards');
 const btnNewMatch = el<HTMLButtonElement>('btn-new-match');
 const actionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.act-btn'));
+const ghostTeamBadge = el<HTMLElement>('ghost-team-badge');
+const ghostModePill = el<HTMLElement>('ghost-mode-pill');
+const ghostScore = el<HTMLElement>('ghost-score');
+const ghostEnergyLabel = el<HTMLElement>('ghost-energy-label');
+const ghostEnergyFill = el<HTMLElement>('ghost-energy-fill');
+const ghostReviveRow = el<HTMLElement>('ghost-revive-row');
+const ghostReviveLabel = el<HTMLElement>('ghost-revive-label');
+const ghostComboHint = el<HTMLElement>('ghost-combo-hint');
+const laneButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lane-btn'));
+const hazardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.haz-btn'));
 
 let latestSnap: SnapshotMessage | null = null;
+let latestGhost: GhostStateMessage | null = null;
+let selectedHauntLane: TeamId = 'red';
 let myPlayerId = '';
 let cachedAuditId = -1;
 let cachedCandidates: AuditCandidate[] = [];
@@ -246,6 +262,50 @@ function renderAuditView(snap: SnapshotMessage): void {
   btnAuditSkip.classList.toggle('selected', audit.myTargetId === 'skip');
 }
 
+function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void {
+  showView('ghost');
+  renderTeamBadge(ghostTeamBadge, snap.team);
+  ghostModePill.textContent = snap.isFreeGhost ? 'FREE GHOST (×2)' : 'GHOST LEGION (×1.5)';
+  ghostScore.textContent = `${snap.score} pts`;
+  ghostEnergyLabel.textContent = `${ghost.energy} / ${ghost.maxEnergy}`;
+  ghostEnergyFill.style.width = `${Math.min(100, Math.round((ghost.energy / ghost.maxEnergy) * 100))}%`;
+
+  ghostReviveRow.classList.toggle('hidden', !ghost.canRevive);
+  if (ghost.canRevive) {
+    ghostReviveLabel.textContent = `Legion Revival: ${ghost.legionPoints} / ${ghost.revivalCost}`;
+  }
+
+  ghostComboHint.classList.toggle('hidden', !ghost.comboHint);
+  if (ghost.comboHint) {
+    ghostComboHint.textContent = `COMBO BUILDING ON ${TEAM_META[ghost.comboHint].label.toUpperCase()}!`;
+  }
+
+  if (!ghost.livingLanes[selectedHauntLane]) {
+    const firstLiving = (['red', 'blue', 'green'] as const).find((t) => ghost.livingLanes[t]);
+    if (firstLiving) selectedHauntLane = firstLiving;
+  }
+
+  for (const btn of laneButtons) {
+    const lane = btn.dataset.lane as TeamId;
+    const alive = ghost.livingLanes[lane];
+    btn.disabled = !alive;
+    btn.classList.toggle('selected', selectedHauntLane === lane && alive);
+    btn.classList.toggle('combo-hot', ghost.comboHint === lane && alive);
+  }
+
+  const anyLiving = ghost.livingLanes.red || ghost.livingLanes.blue || ghost.livingLanes.green;
+  for (const btn of hazardButtons) {
+    const haz = btn.dataset.hazard as BaseHazardKind;
+    const cost = HAUNT_COSTS[haz];
+    const cdMs = ghost.cooldowns[haz];
+    btn.disabled = !anyLiving || snap.paused || ghost.energy < cost || cdMs > 0;
+    const costSpan = btn.querySelector('span');
+    if (costSpan) {
+      costSpan.textContent = cdMs > 0 ? `${(cdMs / 1000).toFixed(1)}s` : String(cost);
+    }
+  }
+}
+
 function renderSnapshot(snap: SnapshotMessage): void {
   latestSnap = snap;
   if (snap.phase === 'lobby') {
@@ -261,6 +321,11 @@ function renderSnapshot(snap: SnapshotMessage): void {
 
   if (snap.activeAudit && snap.alive && !snap.isFreeGhost) {
     renderAuditView(snap);
+    return;
+  }
+
+  if ((!snap.alive || snap.isFreeGhost) && latestGhost && snap.phase !== 'the_drop') {
+    renderGhostView(snap, latestGhost);
     return;
   }
 
@@ -392,6 +457,32 @@ const socket = new PlaySocketClient({
         }
         return;
       }
+      case 'ghost_state': {
+        latestGhost = msg;
+        if (latestSnap && (!latestSnap.alive || latestSnap.isFreeGhost) && latestSnap.phase !== 'epilogue') {
+          renderGhostView(latestSnap, msg);
+        }
+        return;
+      }
+      case 'haunt_ack': {
+        if (!msg.ok && msg.reason) {
+          showToast(msg.reason);
+        } else if (msg.ok) {
+          vibrate(35);
+          showToast(`Haunted ${TEAM_META[msg.lane].label} (${msg.hazard})`);
+        }
+        return;
+      }
+      case 'combo': {
+        vibrate([60, 30, 60]);
+        showToast(`TRAM RUSH COMBO on ${TEAM_META[msg.lane].label}! +${msg.bonusPoints}`);
+        return;
+      }
+      case 'revival': {
+        vibrate([80, 40, 80]);
+        showToast(`${TEAM_META[msg.team].label} Legion REVIVED!`);
+        return;
+      }
       case 'snapshot': {
         pressedAction = null;
         renderSnapshot(msg);
@@ -501,6 +592,25 @@ btnAuditSkip.addEventListener('pointerdown', (ev) => {
   if (!latestSnap?.activeAudit) return;
   socket.send({ t: 'audit_vote', auditId: latestSnap.activeAudit.auditId, targetId: null });
 });
+
+for (const btn of laneButtons) {
+  btn.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    const lane = btn.dataset.lane as TeamId;
+    if (latestGhost && !latestGhost.livingLanes[lane]) return;
+    selectedHauntLane = lane;
+    if (latestSnap && latestGhost) renderGhostView(latestSnap, latestGhost);
+  });
+}
+
+for (const btn of hazardButtons) {
+  btn.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    if (!latestGhost || !latestSnap || latestSnap.paused) return;
+    const hazard = btn.dataset.hazard as BaseHazardKind;
+    socket.send({ t: 'haunt', lane: selectedHauntLane, hazard });
+  });
+}
 
 window.setInterval(() => {
   if (!views.audit.classList.contains('hidden') && auditEndsAtLocal > 0) {

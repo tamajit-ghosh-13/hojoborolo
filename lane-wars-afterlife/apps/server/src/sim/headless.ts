@@ -1,6 +1,15 @@
-import { BEAT_MS, TEAM_ORDER, type ActionType, type PhaseKind, type TeamId } from '@lane-wars/shared';
+import {
+  BEAT_MS,
+  HAUNT_COSTS,
+  TEAM_ORDER,
+  type ActionType,
+  type BaseHazardKind,
+  type PhaseKind,
+  type TeamId,
+} from '@lane-wars/shared';
 import { getAuditCandidatesForTeam, recordAuditVote } from '../engine/audit.js';
 import { getSafeActionForObstacle, recordVote } from '../engine/beat.js';
+import { getComboHintLane, isPlayerGhost, placeGhostHazard } from '../engine/ghosts.js';
 import { addPlayerToRoom, createRoomState, startMatch, stepSimulation } from '../engine/phases.js';
 import { getObstacleAtBeat } from '../engine/road.js';
 import { createRng, type SeededRng } from '../engine/rng.js';
@@ -16,12 +25,17 @@ export interface SimSummary {
   defectorSurvived: number;
   auditsResolved: number;
   auditsCorrect: number;
+  ghostActivityRatio: number;
+  combosTriggered: number;
+  revivalsTriggered: number;
   topSharePct: number;
   zeroScoreCount: number;
   medianScore: number;
   topScore: number;
   runnerHearts: Record<TeamId, number>;
 }
+
+const HAZARDS: readonly BaseHazardKind[] = ['banana', 'pothole', 'fake_coin', 'dhaka', 'jhumka', 'tram'];
 
 function pickBotAction(
   kind: BotKind,
@@ -98,6 +112,12 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
   let auditsResolved = 0;
   let auditsCorrect = 0;
   let votedAuditId = -1;
+  let runnerActionCount = 0;
+  let runnerPlayerBeats = 0;
+  let ghostActionCount = 0;
+  let ghostPlayerBeats = 0;
+  let combosTriggered = 0;
+  let revivalsTriggered = 0;
   const suspicion = new Map<string, number>();
 
   while (room.phase !== 'epilogue') {
@@ -108,7 +128,33 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
 
     const beat = room.beat;
     for (const player of room.players.values()) {
-      if (player.isFreeGhost || !room.runners[player.team].alive) continue;
+      if (isPlayerGhost(player, room)) {
+        ghostPlayerBeats += 1;
+        const livingLanes = TEAM_ORDER.filter((t) => room.runners[t].alive);
+        if (livingLanes.length > 0 && player.spookEnergy >= 14) {
+          const comboHint = getComboHintLane(room);
+          const targetLane =
+            comboHint && room.runners[comboHint].alive ? comboHint : rng.pick(livingLanes);
+          const affordable = HAZARDS.filter(
+            (h) =>
+              player.spookEnergy >= HAUNT_COSTS[h] &&
+              room.elapsedMs >= player.hazardCooldownsUntil[h],
+          );
+          if (affordable.length > 0 && rng.next() < 0.75) {
+            const haz = rng.pick(affordable);
+            const res = placeGhostHazard(room, player.id, targetLane, haz);
+            if (res.ok) {
+              room = res.state;
+              ghostActionCount += 1;
+              if (res.comboTriggered) combosTriggered += 1;
+              if (res.revivedTeam) revivalsTriggered += 1;
+            }
+          }
+        }
+        continue;
+      }
+
+      runnerPlayerBeats += 1;
       const kind: BotKind =
         player.role === 'defector'
           ? 'defector'
@@ -131,17 +177,17 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
       );
       if (action) {
         room = recordVote(room, player.id, beat, action, player.chips > 0 && rng.next() < 0.15);
+        runnerActionCount += 1;
       }
     }
 
-    // Track Act I disparity before resolving beat.
     if (room.phase === 'act1') {
       for (const team of TEAM_ORDER) {
         if (!room.runners[team].alive) continue;
         const counts: Record<ActionType, number> = { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 };
         let total = 0;
         for (const p of room.players.values()) {
-          if (p.team === team && p.currentVoteBeat === beat && p.currentVote) {
+          if (p.team === team && !p.isFreeGhost && p.currentVoteBeat === beat && p.currentVote) {
             counts[p.currentVote] += 1;
             total += 1;
           }
@@ -154,7 +200,6 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
       }
     }
 
-    // Auditor & Defector bots vote whenever an Audit opens.
     if (room.activeAudit && room.activeAudit.auditId !== votedAuditId) {
       votedAuditId = room.activeAudit.auditId;
       for (const player of room.players.values()) {
@@ -166,25 +211,22 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
           const crewCand = candidates.filter((c) => room.players.get(c.playerId)?.role === 'crew');
           const target = crewCand.length > 0 ? rng.pick(crewCand).playerId : null;
           room = recordAuditVote(room, player.id, votedAuditId, target);
+        } else if (rng.next() < 0.2) {
+          room = recordAuditVote(room, player.id, votedAuditId, null);
         } else {
-          // Honest Auditor: skips ~20%, otherwise accuses highest-suspicion suspect.
-          if (rng.next() < 0.2) {
-            room = recordAuditVote(room, player.id, votedAuditId, null);
-          } else {
-            const ranked = [...candidates].sort(
-              (a, b) => (suspicion.get(b.playerId) ?? 0) - (suspicion.get(a.playerId) ?? 0),
-            );
-            const pick = rng.next() < 0.75 ? ranked[0]!.playerId : rng.pick(candidates).playerId;
-            room = recordAuditVote(room, player.id, votedAuditId, pick);
-          }
+          const ranked = [...candidates].sort(
+            (a, b) => (suspicion.get(b.playerId) ?? 0) - (suspicion.get(a.playerId) ?? 0),
+          );
+          const pick = rng.next() < 0.75 ? ranked[0]!.playerId : rng.pick(candidates).playerId;
+          room = recordAuditVote(room, player.id, votedAuditId, pick);
         }
       }
     }
 
     const tick = stepSimulation(room, BEAT_MS, rng);
     room = tick.state;
+    revivalsTriggered += tick.revivedTeams.length;
 
-    // Track team heart loss for Auditor suspicion heuristic.
     for (const outcome of tick.playerOutcomes) {
       if (outcome.damage > 0) {
         const p = room.players.get(outcome.playerId);
@@ -212,6 +254,9 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
   const topScore = scores[scores.length - 1] ?? 0;
   const medianScore = scores[Math.floor(scores.length / 2)] ?? 0;
 
+  const runnerRate = runnerPlayerBeats > 0 ? runnerActionCount / runnerPlayerBeats : 1;
+  const ghostRate = ghostPlayerBeats > 0 ? ghostActionCount / ghostPlayerBeats : runnerRate;
+
   return {
     seed,
     beats: room.beat,
@@ -220,6 +265,9 @@ export function simulateMatch(playerCount = 60, seed = 42): SimSummary {
     defectorSurvived,
     auditsResolved,
     auditsCorrect,
+    ghostActivityRatio: runnerRate > 0 ? ghostRate / runnerRate : 0,
+    combosTriggered,
+    revivalsTriggered,
     topSharePct: totalScore > 0 ? (topScore / totalScore) * 100 : 0,
     zeroScoreCount: scores.filter((s) => s === 0).length,
     medianScore,
@@ -254,7 +302,10 @@ if (results.length === 1) {
   );
   console.log(`Act I Disparity (<85% top vote): ${r.act1DisparityPct.toFixed(1)}% (target >= 40%)`);
   console.log(
-    `Defectors survived: ${r.defectorSurvived}/${r.defectorTotal} (${r.defectorTotal > 0 ? ((r.defectorSurvived / r.defectorTotal) * 100).toFixed(1) : '0'}%) | Audits: ${r.auditsCorrect}/${r.auditsResolved} caught`,
+    `Defectors survived: ${r.defectorSurvived}/${r.defectorTotal} | Audits: ${r.auditsCorrect}/${r.auditsResolved} | Combos: ${r.combosTriggered} | Revivals: ${r.revivalsTriggered}`,
+  );
+  console.log(
+    `Ghost/Runner activity ratio: ${r.ghostActivityRatio.toFixed(2)} (target >= 0.70)`,
   );
   console.log(
     `Scores: median=${r.medianScore}, top=${r.topScore}, topShare=${r.topSharePct.toFixed(2)}% (target < 4%), zero=${r.zeroScoreCount}`,
@@ -266,6 +317,8 @@ if (results.length === 1) {
   const totalSurv = results.reduce((acc, s) => acc + s.defectorSurvived, 0);
   const totalAud = results.reduce((acc, s) => acc + s.auditsResolved, 0);
   const totalCaught = results.reduce((acc, s) => acc + s.auditsCorrect, 0);
+  const totalCombos = results.reduce((acc, s) => acc + s.combosTriggered, 0);
+  const totalRevivals = results.reduce((acc, s) => acc + s.revivalsTriggered, 0);
   console.log(`=== Lane Wars ${results.length}-Seed Balance Report (${players} players) ===`);
   console.log(`Avg beats: ${avg((s) => s.beats).toFixed(1)}`);
   console.log(`Avg Act I Disparity: ${avg((s) => s.act1DisparityPct).toFixed(1)}% (target >= 40%)`);
@@ -274,6 +327,9 @@ if (results.length === 1) {
   );
   console.log(
     `Audit accuracy: ${totalCaught}/${totalAud} (${totalAud > 0 ? ((totalCaught / totalAud) * 100).toFixed(1) : '0.0'}%)`,
+  );
+  console.log(
+    `Avg Ghost/Runner activity ratio: ${avg((s) => s.ghostActivityRatio).toFixed(2)} (target >= 0.70) | Combos: ${totalCombos} | Revivals: ${totalRevivals}`,
   );
   console.log(
     `Avg topShare: ${avg((s) => s.topSharePct).toFixed(2)}% (target < 4%) | Max zeros: ${Math.max(...results.map((s) => s.zeroScoreCount))}`,

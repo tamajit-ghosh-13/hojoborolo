@@ -110,6 +110,10 @@ function connectProjector(): void {
       if (msg.phase !== 'epilogue') {
         revealModal.classList.add('hidden');
       }
+    } else if (msg.t === 'combo') {
+      sfx.playCombo();
+    } else if (msg.t === 'revival') {
+      sfx.playRevival();
     } else if (msg.t === 'reveal') {
       revealData = msg;
       renderReveal(msg);
@@ -288,6 +292,25 @@ function drawFrame(nowPerf: number): void {
     ctx.drawImage(sprite, cx - sprite.width / 2, y - sprite.height / 2);
   }
 
+  // Telegraphed Ghost hazards on living lanes
+  for (const gh of frame.hauntHazards) {
+    const laneIdx = TEAM_ORDER.indexOf(gh.lane);
+    const cx = roadX + laneIdx * laneW + laneW / 2;
+    const y = gh.telegraphRemainingMs > 0 ? 540 : 720;
+    ctx.save();
+    ctx.fillStyle = gh.isCombo ? '#a855f7' : 'rgba(168, 85, 247, 0.88)';
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = gh.isCombo ? 5 : 3;
+    ctx.fillRect(cx - 110, y - 34, 220, 68);
+    ctx.strokeRect(cx - 110, y - 34, 220, 68);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px system-ui';
+    ctx.textAlign = 'center';
+    const label = gh.isCombo ? 'TRAM RUSH!' : gh.hazard.replace('_', ' ').toUpperCase();
+    ctx.fillText(label, cx, y + 10);
+    ctx.restore();
+  }
+
   // Team runners
   for (const runner of frame.runners) {
     const cx = roadX + runner.laneIndex * laneW + laneW / 2;
@@ -338,11 +361,13 @@ function drawFrame(nowPerf: number): void {
 
     ctx.fillStyle = runner?.distrusted ? '#f59e0b' : '#94a3b8';
     ctx.font = 'bold 28px system-ui';
-    ctx.fillText(
-      runner?.distrusted ? 'DISTRUST! (SLOW VOTES)' : `${frame.teamCounts[team]} players`,
-      52,
-      y + 152,
-    );
+    const ghosts = frame.ghostCounts[team];
+    const infoLine = runner?.distrusted
+      ? 'DISTRUST! (SLOW VOTES)'
+      : ghosts > 0
+        ? `${frame.teamCounts[team]} players • 👻 ${ghosts}`
+        : `${frame.teamCounts[team]} players`;
+    ctx.fillText(infoLine, 52, y + 152);
 
     ctx.fillStyle = '#ffd166';
     ctx.font = 'bold 30px system-ui';

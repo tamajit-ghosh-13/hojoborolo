@@ -12,6 +12,7 @@ import {
   type WindowView,
 } from '@lane-wars/shared';
 import { getObstacleAtBeat } from './road.js';
+import { hazardToWindowObstacle, type PendingGhostHazard } from './ghosts.js';
 import { hashSeed, mulberry32 } from './rng.js';
 
 function corruptObstacle(
@@ -30,8 +31,19 @@ function getEffectiveObstacle(
   beat: number,
   playerSeedOffset: number,
   isGlitched: boolean,
+  ghostHazards?: readonly PendingGhostHazard[],
+  elapsedMs = 0,
+  beatOffset = 0,
 ): ObstacleKind | null {
-  const actual = getObstacleAtBeat(seed, team, beat);
+  let actual = getObstacleAtBeat(seed, team, beat);
+  if (actual === null && ghostHazards && beatOffset === 0) {
+    const incomingGhost = ghostHazards.find(
+      (h) => h.lane === team && h.liveAtMs <= elapsedMs + BEAT_MS,
+    );
+    if (incomingGhost) {
+      actual = hazardToWindowObstacle(incomingGhost.hazard);
+    }
+  }
   if (!isGlitched) {
     return actual;
   }
@@ -56,6 +68,8 @@ export function buildWindowView(params: {
   isDefector: boolean;
   isGlitched: boolean;
   playerSeedOffset: number;
+  ghostHazards?: readonly PendingGhostHazard[];
+  elapsedMs?: number;
 }): WindowView {
   const {
     seed,
@@ -67,6 +81,8 @@ export function buildWindowView(params: {
     isDefector,
     isGlitched,
     playerSeedOffset,
+    ghostHazards,
+    elapsedMs = 0,
   } = params;
 
   const glitchedFeed = isDefector ? false : isGlitched;
@@ -78,7 +94,16 @@ export function buildWindowView(params: {
       const maxOffset = suddenDeath ? 0 : Math.max(1, Math.floor(EYES_LOOKAHEAD_MS / BEAT_MS));
       const upcoming: Array<{ beatOffset: number; etaMs: number; obstacle: ObstacleKind }> = [];
       for (let offset = 0; offset <= maxOffset; offset += 1) {
-        const obs = getEffectiveObstacle(seed, team, beat + offset, playerSeedOffset, glitchedFeed);
+        const obs = getEffectiveObstacle(
+          seed,
+          team,
+          beat + offset,
+          playerSeedOffset,
+          glitchedFeed,
+          ghostHazards,
+          elapsedMs,
+          offset,
+        );
         if (obs !== null) {
           upcoming.push({
             beatOffset: offset,
@@ -107,6 +132,9 @@ export function buildWindowView(params: {
             beat + offset,
             playerSeedOffset,
             glitchedFeed && laneTeam === team,
+            ghostHazards,
+            elapsedMs,
+            offset,
           );
           lanes[laneTeam].push({
             beatOffset: offset,
@@ -121,7 +149,16 @@ export function buildWindowView(params: {
 
     case 'oracle': {
       for (let offset = 0; offset <= ORACLE_LOOKAHEAD_BEATS; offset += 1) {
-        const obs = getEffectiveObstacle(seed, team, beat + offset, playerSeedOffset, glitchedFeed);
+        const obs = getEffectiveObstacle(
+          seed,
+          team,
+          beat + offset,
+          playerSeedOffset,
+          glitchedFeed,
+          ghostHazards,
+          elapsedMs,
+          offset,
+        );
         if (obs !== null) {
           return {
             kind: 'oracle',
@@ -138,7 +175,16 @@ export function buildWindowView(params: {
     }
 
     case 'blind': {
-      const currentObs = getEffectiveObstacle(seed, team, beat, playerSeedOffset, glitchedFeed);
+      const currentObs = getEffectiveObstacle(
+        seed,
+        team,
+        beat,
+        playerSeedOffset,
+        glitchedFeed,
+        ghostHazards,
+        elapsedMs,
+        0,
+      );
       const impactCue =
         currentObs !== null && currentObs !== 'coin_line' && beatProgress >= 0.45;
       return { kind: 'blind', impactCue };

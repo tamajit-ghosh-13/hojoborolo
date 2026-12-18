@@ -1,3 +1,4 @@
+import { HEARTS } from '@lane-wars/shared';
 import { describe, expect, it } from 'vitest';
 import { getObstacleAtBeat } from './road.js';
 import { createRng } from './rng.js';
@@ -90,6 +91,6 @@ describe('beat resolution & scoring', () => {
 
     const res = resolveBeat(room, rng);
     expect(res.state.runners.red.shield).toBe(0);
-    expect(res.state.runners.red.hearts).toBe(3);
+    expect(res.state.runners.red.hearts).toBe(HEARTS);
   });
 });

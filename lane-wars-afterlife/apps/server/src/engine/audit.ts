@@ -231,6 +231,7 @@ export function resolveAudit(state: RoomState): {
 
     ejected.isFreeGhost = true;
     ejected.ejectedAtBeat = state.beat;
+    ejected.ejectedAtMs = state.elapsedMs;
     const wasDefector = ejected.role === 'defector';
 
     let shieldGranted = false;

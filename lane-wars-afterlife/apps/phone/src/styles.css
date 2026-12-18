@@ -333,6 +333,108 @@ h1 {
   background: rgba(255, 209, 102, 0.2);
 }
 
+.ghost-badge {
+  background: rgba(168, 85, 247, 0.22);
+  border: 1px solid #a855f7;
+  color: #e9d5ff;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ghost-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: auto 0;
+}
+
+.energy-track {
+  width: 100%;
+  height: 16px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.energy-fill {
+  height: 100%;
+  width: 40%;
+  background: linear-gradient(90deg, #a855f7, #ffd166);
+  transition: width 0.2s ease;
+}
+
+.revive-row {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--team-green);
+}
+
+.combo-hint {
+  background: rgba(255, 209, 102, 0.16);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.lane-selector {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.lane-btn {
+  padding: 12px 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.lane-btn.selected {
+  border-color: var(--accent);
+  background: rgba(255, 209, 102, 0.2);
+}
+
+.lane-btn.combo-hot {
+  box-shadow: 0 0 0 2px #a855f7;
+}
+
+.lane-btn:disabled,
+.haz-btn:disabled {
+  opacity: 0.35;
+}
+
+.hazard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.haz-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 2px solid rgba(168, 85, 247, 0.35);
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.haz-btn span {
+  color: var(--accent);
+}
+
 .window-card {
   flex: 1;
   display: flex;

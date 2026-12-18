@@ -67,10 +67,12 @@ describe('protocol schemas', () => {
         joinUrl: 'http://localhost:3000',
         playerCount: 0,
         teamCounts: { red: 0, blue: 0, green: 0 },
+        ghostCounts: { red: 0, blue: 0, green: 0 },
         mute: false,
         reduceMotion: false,
         runners: [],
         obstacles: [],
+        hauntHazards: [],
         votes: {
           red: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },
           blue: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },

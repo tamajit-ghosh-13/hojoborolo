@@ -9,11 +9,13 @@ import {
   EVENT_LOG_LIMIT,
   HEARTS,
   ROOM_CODE_LENGTH,
+  SPOOK_START,
   TEAM_ORDER,
   THE_DROP_DURATION_S,
   WINDOW_ROTATE_S,
   type ActionType,
   type AwardEntry,
+  type BaseHazardKind,
   type DefectorReveal,
   type LeaderboardEntry,
   type PhaseKind,
@@ -29,6 +31,7 @@ import {
   type AuditTeamOutcome,
 } from './audit.js';
 import { resolveBeat, type BeatPlayerOutcome } from './beat.js';
+import { regenSpookEnergy, type PendingGhostHazard } from './ghosts.js';
 import { assignRolesAndWindows, pickBalancedTeam, rotateWindows } from './roles.js';
 import type { SeededRng } from './rng.js';
 import { pickDefectorRoast } from './roasts.js';
@@ -43,6 +46,11 @@ export interface PlayerState {
   windowKind: WindowKind;
   isFreeGhost: boolean;
   ejectedAtBeat: number | null;
+  ejectedAtMs: number | null;
+  spookEnergy: number;
+  hazardCooldownsUntil: Record<BaseHazardKind, number>;
+  hauntPoints: number;
+  hauntsPlaced: number;
   score: number;
   chips: number;
   connected: boolean;
@@ -70,6 +78,8 @@ export interface TeamRunnerState {
   dashCharges: number;
   alive: boolean;
   distrustUntilMs: number;
+  legionHauntPoints: number;
+  revivedOnce: boolean;
   state: RunnerAnimState;
   distance: number;
   lastAction: ActionType;
@@ -82,10 +92,12 @@ export type GameEvent =
   | { t: 'death'; beat: number; team: TeamId; heartsLeft: number }
   | { t: 'chaos'; beat: number; team: TeamId; action: ActionType }
   | { t: 'join'; beat: number; playerId: string; team: TeamId }
-  | { t: 'audit'; beat: number; team: TeamId; ejectedId: string | null; wasDefector: boolean | null };
+  | { t: 'audit'; beat: number; team: TeamId; ejectedId: string | null; wasDefector: boolean | null }
+  | { t: 'combo'; beat: number; lane: TeamId; contributors: number }
+  | { t: 'revival'; beat: number; team: TeamId; hearts: number };
 
 export interface RoomOverlay {
-  kind: 'chaos' | 'phase' | 'hit' | 'audit';
+  kind: 'chaos' | 'phase' | 'hit' | 'audit' | 'combo' | 'revival';
   text: string;
   team?: TeamId;
   expiresAtMs: number;
@@ -110,6 +122,8 @@ export interface RoomState {
   auditElapsedMs: number;
   nextAuditId: number;
   activeAudit: ActiveAuditState | null;
+  nextHazardId: number;
+  ghostHazards: PendingGhostHazard[];
   paused: boolean;
   mute: boolean;
   reduceMotion: boolean;
@@ -139,6 +153,8 @@ function createInitialRunner(team: TeamId, laneIndex: number): TeamRunnerState {
     dashCharges: DASH_CHARGES_START,
     alive: true,
     distrustUntilMs: 0,
+    legionHauntPoints: 0,
+    revivedOnce: false,
     state: 'run',
     distance: 0,
     lastAction: 'hold',
@@ -160,6 +176,8 @@ export function createRoomState(seed: number, roomCode: string): RoomState {
     auditElapsedMs: 0,
     nextAuditId: 1,
     activeAudit: null,
+    nextHazardId: 1,
+    ghostHazards: [],
     paused: false,
     mute: false,
     reduceMotion: false,
@@ -207,6 +225,18 @@ export function addPlayerToRoom(
     windowKind: 'eyes',
     isFreeGhost: false,
     ejectedAtBeat: null,
+    ejectedAtMs: null,
+    spookEnergy: SPOOK_START,
+    hazardCooldownsUntil: {
+      pothole: 0,
+      banana: 0,
+      fake_coin: 0,
+      dhaka: 0,
+      jhumka: 0,
+      tram: 0,
+    },
+    hauntPoints: 0,
+    hauntsPlaced: 0,
     score: 0,
     chips: CHIPS_START,
     connected: true,
@@ -368,6 +398,19 @@ export function computeRevealBundle(state: RoomState): RevealBundle {
     });
   }
 
+  const topGhost = [...playersArr]
+    .filter((p) => p.hauntPoints > 0)
+    .sort((a, b) => b.hauntPoints - a.hauntPoints)[0];
+  if (topGhost) {
+    awards.push({
+      id: 'ghost_of_the_night',
+      title: 'Ghost of the Night',
+      winnerName: topGhost.displayName,
+      team: topGhost.team,
+      detail: `${topGhost.hauntPoints} haunt pts`,
+    });
+  }
+
   return {
     winningTeam,
     defectors,
@@ -450,6 +493,7 @@ export interface TickResult {
   playerOutcomes: BeatPlayerOutcome[];
   auditOpened: boolean;
   auditOutcomes: AuditTeamOutcome[];
+  revivedTeams: TeamId[];
   phaseChangedTo: PhaseKind | null;
   matchEnded: boolean;
 }
@@ -467,6 +511,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       playerOutcomes: [],
       auditOpened: false,
       auditOutcomes: [],
+      revivedTeams: [],
       phaseChangedTo: null,
       matchEnded: false,
     };
@@ -474,16 +519,20 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
 
   const nextElapsed = state.elapsedMs + deltaMs;
   const nextPhaseElapsed = state.phaseElapsedMs + deltaMs;
-  let nextState: RoomState = {
-    ...state,
-    elapsedMs: nextElapsed,
-    phaseElapsedMs: nextPhaseElapsed,
-    overlay: state.overlay && nextElapsed < state.overlay.expiresAtMs ? state.overlay : null,
-  };
+  let nextState: RoomState = regenSpookEnergy(
+    {
+      ...state,
+      elapsedMs: nextElapsed,
+      phaseElapsedMs: nextPhaseElapsed,
+      overlay: state.overlay && nextElapsed < state.overlay.expiresAtMs ? state.overlay : null,
+    },
+    deltaMs,
+  );
 
   let phaseChangedTo: PhaseKind | null = null;
   let auditOpened = false;
   let auditOutcomes: AuditTeamOutcome[] = [];
+  let revivedTeams: TeamId[] = [];
 
   if (nextState.phase === 'the_drop') {
     if (nextPhaseElapsed >= THE_DROP_DURATION_S * 1000) {
@@ -498,6 +547,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       playerOutcomes: [],
       auditOpened,
       auditOutcomes,
+      revivedTeams,
       phaseChangedTo,
       matchEnded: false,
     };
@@ -554,6 +604,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
     };
     beatResolved = true;
     playerOutcomes = resolved.playerOutcomes;
+    revivedTeams = resolved.revivedTeams;
   }
 
   const anyAlive = TEAM_ORDER.some((t) => nextState.runners[t].alive);
@@ -565,6 +616,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       playerOutcomes,
       auditOpened,
       auditOutcomes,
+      revivedTeams,
       phaseChangedTo: 'epilogue',
       matchEnded: true,
     };
@@ -584,6 +636,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       playerOutcomes,
       auditOpened,
       auditOutcomes,
+      revivedTeams,
       phaseChangedTo: 'epilogue',
       matchEnded: true,
     };
@@ -595,6 +648,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
     playerOutcomes,
     auditOpened,
     auditOutcomes,
+    revivedTeams,
     phaseChangedTo,
     matchEnded: false,
   };

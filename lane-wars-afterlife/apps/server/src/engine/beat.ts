@@ -3,6 +3,7 @@ import {
   DASH_CHARGES_MAX,
   DASH_REGEN_BEATS,
   DISTRUST_VOTE_DELAY_MS,
+  HEARTS,
   PAYOUT_CAP,
   TEAM_ORDER,
   type ActionType,
@@ -13,6 +14,7 @@ import {
 import { getObstacleAtBeat, getSpeedAtBeat } from './road.js';
 import type { SeededRng } from './rng.js';
 import type { GameEvent, PlayerState, RoomState, TeamRunnerState } from './phases.js';
+import { resolveLiveGhostHazards, type PendingGhostHazard } from './ghosts.js';
 import { scoreCrewBeat, scoreDefectorBeat } from './scoring.js';
 
 export const ACTIONS: readonly ActionType[] = ['jump', 'slide', 'hold', 'dash', 'collect'];
@@ -30,6 +32,7 @@ export interface BeatResolutionResult {
   state: RoomState;
   events: GameEvent[];
   playerOutcomes: BeatPlayerOutcome[];
+  revivedTeams: TeamId[];
 }
 
 export function getSafeActionForObstacle(obstacle: ObstacleKind | null): ActionType {
@@ -194,7 +197,7 @@ export function recordVote(
 export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionResult {
   const activeRunningPhase = state.phase === 'act1' || state.phase === 'act2' || state.phase === 'act3';
   if (!activeRunningPhase) {
-    return { state, events: [], playerOutcomes: [] };
+    return { state, events: [], playerOutcomes: [], revivedTeams: [] };
   }
 
   const nextRunners: Record<TeamId, TeamRunnerState> = {
@@ -204,11 +207,13 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
   };
   const nextPlayers = new Map<string, PlayerState>();
   for (const [id, p] of state.players) {
-    nextPlayers.set(id, { ...p });
+    nextPlayers.set(id, { ...p, hazardCooldownsUntil: { ...p.hazardCooldownsUntil } });
   }
 
   const events: GameEvent[] = [];
   const playerOutcomes: BeatPlayerOutcome[] = [];
+  const revivedTeams: TeamId[] = [];
+  let remainingGhostHazards: PendingGhostHazard[] = [...state.ghostHazards];
   const speedBoost = state.phase === 'act3' ? 1.25 : 1.0;
   const speed = getSpeedAtBeat(state.beat) * speedBoost;
   const beatDistance = speed * (BEAT_MS / 1000) * 10;
@@ -268,6 +273,7 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
     const safe = isActionSafeForObstacle(chosenAction, obstacle, runner.dashCharges);
     let damage = safe ? 0 : 1;
     let shieldBlocked = false;
+    const dashAvailableBeforeBeat = runner.dashCharges > 0;
 
     if (chosenAction === 'dash' && runner.dashCharges > 0) {
       runner.dashCharges -= 1;
@@ -318,7 +324,35 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
       });
     }
 
-    runner.distance += damage > 0 ? beatDistance * 0.45 : beatDistance;
+    const ghostRes = resolveLiveGhostHazards(
+      { ...state, ghostHazards: remainingGhostHazards },
+      team,
+      chosenAction,
+      dashAvailableBeforeBeat,
+      nextPlayers,
+      nextRunners,
+    );
+    remainingGhostHazards = ghostRes.remainingHazards;
+    // Cap total heart loss per beat at 1 so road + ghost hazards never double-hit on one vote.
+    if (damage === 0) {
+      damage += ghostRes.resolution.damageDealt;
+    } else if (ghostRes.resolution.damageDealt > 0 && runner.hearts < HEARTS) {
+      runner.hearts = Math.min(HEARTS, runner.hearts + ghostRes.resolution.damageDealt);
+      runner.alive = runner.hearts > 0;
+    }
+    events.push(...ghostRes.resolution.events);
+    for (const revTeam of ghostRes.resolution.revivedTeams) {
+      revivedTeams.push(revTeam);
+      nextOverlay = {
+        kind: 'revival',
+        text: `${revTeam.toUpperCase()} LEGION REVIVED!`,
+        team: revTeam,
+        expiresAtMs: state.elapsedMs + 2400,
+      };
+    }
+
+    const distGain = ghostRes.resolution.slowdownApplied ? beatDistance * 0.55 : beatDistance;
+    runner.distance += damage > 0 ? distGain * 0.45 : distGain;
     runner.lastAction = chosenAction;
     runner.lastActionBeat = state.beat;
     runner.state = actionToAnimState(chosenAction, damage > 0 || shieldBlocked, runner.alive);
@@ -414,9 +448,11 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
       beatElapsedMs: 0,
       runners: nextRunners,
       players: nextPlayers,
+      ghostHazards: remainingGhostHazards,
       overlay: nextOverlay,
     },
     events,
     playerOutcomes,
+    revivedTeams,
   };
 }

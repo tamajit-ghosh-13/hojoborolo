@@ -123,10 +123,12 @@ body {
   background: #0a0d14;
   border: 3px solid var(--accent);
   border-radius: 24px;
-  padding: 32px 40px;
+  padding: 28px 32px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
+  overflow: hidden;
+  max-width: calc(100vw - 56px);
 }
 
 .reveal-eyebrow {
@@ -143,19 +145,22 @@ body {
 
 .reveal-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
   flex: 1;
+  min-height: 0;
 }
 
 .reveal-col {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
-  padding: 20px;
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  overflow-y: auto;
 }
 
 .reveal-col h2 {

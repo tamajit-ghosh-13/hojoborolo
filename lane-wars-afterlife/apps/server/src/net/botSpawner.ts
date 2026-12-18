@@ -82,6 +82,21 @@ export class LocalBotManager {
             }
           }, 800 + Math.floor(Math.random() * 4000));
         }
+        if (msg.t === 'ghost_state') {
+          const living = (['red', 'blue', 'green'] as const).filter((t) => msg.livingLanes[t]);
+          if (living.length > 0 && msg.energy >= 20 && Math.random() < 0.75) {
+            const target = msg.comboHint && msg.livingLanes[msg.comboHint]
+              ? msg.comboHint
+              : living[Math.floor(Math.random() * living.length)]!;
+            const hazards = ['banana', 'pothole', 'fake_coin', 'dhaka', 'jhumka', 'tram'] as const;
+            const pick = hazards[Math.floor(Math.random() * hazards.length)]!;
+            setTimeout(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ t: 'haunt', lane: target, hazard: pick }));
+              }
+            }, 250 + Math.floor(Math.random() * 500));
+          }
+        }
         if (msg.t === 'snapshot') {
           if (msg.role === 'defector') isDefector = true;
           const running = msg.phase === 'act1' || msg.phase === 'act2' || msg.phase === 'act3';

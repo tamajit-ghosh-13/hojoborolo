@@ -8,6 +8,7 @@ import {
   DISCONNECT_S,
   HEARTBEAT_S,
   HostCommandSchema,
+  MAX_HAUNTS_PER_S,
   MAX_PLAYERS,
   PROJECTOR_INTERVAL_MS,
   SNAPSHOT_SAVE_S,
@@ -24,6 +25,7 @@ import {
   type AuditTeamOutcome,
 } from '../engine/audit.js';
 import { recordVote } from '../engine/beat.js';
+import { isPlayerGhost, placeGhostHazard } from '../engine/ghosts.js';
 import {
   addPlayerToRoom,
   createRoomState,
@@ -41,6 +43,7 @@ import { renderQrSvg, resolveJoinUrl } from './lan.js';
 import { allowMessage, createRateBucket, type RateBucket } from './rateLimit.js';
 import {
   buildSharedTickCache,
+  serializeGhostState,
   serializeHost,
   serializePhone,
   serializeProjector,
@@ -51,6 +54,7 @@ interface PlayClientMeta {
   ws: WebSocket;
   playerId: string | null;
   rate: RateBucket;
+  hauntRate: RateBucket;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -151,6 +155,26 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       return;
     }
 
+    if (pathname === '/api/metrics') {
+      let ghosts = 0;
+      for (const p of room.players.values()) {
+        if (isPlayerGhost(p, room)) ghosts += 1;
+      }
+      const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          players: room.players.size,
+          ghosts,
+          phase: room.phase,
+          beat: room.beat,
+          tickMsP95: computeTickP95(),
+          rssMb,
+        }),
+      );
+      return;
+    }
+
     if (pathname === '/api/qr.svg') {
       try {
         const svg = await renderQrSvg(getJoinUrl());
@@ -212,6 +236,16 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     for (const [playerId, ws] of playerSockets) {
       const snap = serializePhone(room, playerId, now, shared, includeAuditCandidates);
       if (snap) sendJson(ws, snap);
+      const ghost = serializeGhostState(room, playerId);
+      if (ghost) sendJson(ws, ghost);
+    }
+  }
+
+  function broadcastToProjector(payload: unknown): void {
+    if (projectorClients.size === 0) return;
+    const raw = JSON.stringify(payload);
+    for (const ws of projectorClients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(raw);
     }
   }
 
@@ -292,7 +326,13 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   }
 
   wssPlay.on('connection', (ws) => {
-    const meta: PlayClientMeta = { ws, playerId: null, rate: createRateBucket(Date.now()) };
+    const nowInit = Date.now();
+    const meta: PlayClientMeta = {
+      ws,
+      playerId: null,
+      rate: createRateBucket(nowInit),
+      hauntRate: createRateBucket(nowInit),
+    };
     playClients.set(ws, meta);
 
     ws.on('message', (data) => {
@@ -355,6 +395,8 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
               } else {
                 const snap = serializePhone(room, existing.id, now, undefined, true);
                 if (snap) sendJson(ws, snap);
+                const ghost = serializeGhostState(room, existing.id);
+                if (ghost) sendJson(ws, ghost);
               }
               broadcastHost();
               return;
@@ -424,6 +466,73 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           const snap = serializePhone(room, meta.playerId, now);
           if (snap) sendJson(ws, snap);
           broadcastProjector();
+          return;
+        }
+
+        case 'haunt': {
+          if (!meta.playerId) return;
+          const p = room.players.get(meta.playerId);
+          if (p) p.lastSeenAt = now;
+          if (!allowMessage(meta.hauntRate, now, MAX_HAUNTS_PER_S)) {
+            sendJson(ws, {
+              t: 'haunt_ack',
+              ok: false,
+              lane: msg.lane,
+              hazard: msg.hazard,
+              energy: Math.floor(p?.spookEnergy ?? 0),
+              reason: 'Too many haunts per second.',
+            });
+            return;
+          }
+          const res = placeGhostHazard(room, meta.playerId, msg.lane, msg.hazard);
+          room = res.state;
+          const updatedPlayer = room.players.get(meta.playerId);
+          sendJson(ws, {
+            t: 'haunt_ack',
+            ok: res.ok,
+            lane: msg.lane,
+            hazard: res.placedHazard?.hazard ?? msg.hazard,
+            energy: Math.floor(updatedPlayer?.spookEnergy ?? 0),
+            reason: res.reason,
+          });
+          if (res.ok && res.placedHazard) {
+            const ghost = serializeGhostState(room, meta.playerId);
+            if (ghost) sendJson(ws, ghost);
+            broadcastToProjector({
+              t: 'hazard_spawned',
+              id: res.placedHazard.id,
+              lane: res.placedHazard.lane,
+              hazard: res.placedHazard.hazard,
+              telegraphMs: Math.max(0, Math.round(res.placedHazard.liveAtMs - room.elapsedMs)),
+              isCombo: res.placedHazard.isCombo,
+            });
+            if (res.comboTriggered) {
+              broadcastToProjector({
+                t: 'combo',
+                lane: res.comboTriggered.lane,
+                contributors: res.comboTriggered.contributors,
+              });
+              for (const [pId, sock] of playerSockets) {
+                const pl = room.players.get(pId);
+                if (pl && isPlayerGhost(pl, room)) {
+                  sendJson(sock, {
+                    t: 'combo',
+                    lane: res.comboTriggered.lane,
+                    contributors: res.comboTriggered.contributors,
+                    bonusPoints: res.comboTriggered.bonusPoints,
+                  });
+                }
+              }
+            }
+            if (res.revivedTeam) {
+              broadcastToProjector({ t: 'revival', team: res.revivedTeam, hearts: 1 });
+              for (const sock of playerSockets.values()) {
+                sendJson(sock, { t: 'revival', team: res.revivedTeam, hearts: 1 });
+              }
+              broadcastAllPhonesSnapshot();
+            }
+            broadcastProjector();
+          }
           return;
         }
 
@@ -610,6 +719,15 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     if (tick.phaseChangedTo && !tick.matchEnded) {
       broadcastAllPhonesSnapshot();
       broadcastHost();
+    }
+
+    if (tick.revivedTeams.length > 0) {
+      for (const rTeam of tick.revivedTeams) {
+        broadcastToProjector({ t: 'revival', team: rTeam, hearts: 1 });
+        for (const sock of playerSockets.values()) {
+          sendJson(sock, { t: 'revival', team: rTeam, hearts: 1 });
+        }
+      }
     }
 
     if (tick.beatResolved) {

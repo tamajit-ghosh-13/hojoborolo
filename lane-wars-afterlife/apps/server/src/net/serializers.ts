@@ -1,9 +1,13 @@
 import {
   BEAT_MS,
+  REVIVAL_COST,
+  SPOOK_MAX,
   TEAM_ORDER,
   type ActionType,
+  type GhostStateMessage,
   type HostStateMessage,
   type LeaderboardEntry,
+  type ProjectorGhostHazard,
   type ProjectorObstacle,
   type ProjectorRunner,
   type ServerProjectorMessage,
@@ -12,6 +16,7 @@ import {
 } from '@lane-wars/shared';
 import { buildProjectorAuditPanel, getAuditCandidatesForTeam } from '../engine/audit.js';
 import { computeTeamVotePercentages } from '../engine/beat.js';
+import { getComboHintLane, isPlayerGhost } from '../engine/ghosts.js';
 import { buildLeaderboard, type RoomState } from '../engine/phases.js';
 import { getObstacleAtBeat } from '../engine/road.js';
 import { buildWindowView } from '../engine/windows.js';
@@ -71,6 +76,8 @@ export function serializePhone(
     isDefector: player.role === 'defector',
     isGlitched: player.wasGlitched,
     playerSeedOffset: player.seedOffset,
+    ghostHazards: state.ghostHazards,
+    elapsedMs: state.elapsedMs,
   });
 
   let activeAudit: SnapshotPayload['activeAudit'] = null;
@@ -117,6 +124,42 @@ export function serializePhone(
   }
 
   return payload;
+}
+
+/**
+ * Builds the Ghost Haunt panel payload for dead teams and ejected Free Ghosts.
+ */
+export function serializeGhostState(state: RoomState, playerId: string): GhostStateMessage | null {
+  const player = state.players.get(playerId);
+  if (!player || !isPlayerGhost(player, state)) return null;
+
+  const teamRunner = state.runners[player.team];
+  const cd = player.hazardCooldownsUntil;
+  const rem = (until: number) => Math.max(0, Math.round(until - state.elapsedMs));
+
+  return {
+    t: 'ghost_state',
+    energy: Math.floor(player.spookEnergy),
+    maxEnergy: SPOOK_MAX,
+    cooldowns: {
+      pothole: rem(cd.pothole),
+      banana: rem(cd.banana),
+      fake_coin: rem(cd.fake_coin),
+      dhaka: rem(cd.dhaka),
+      jhumka: rem(cd.jhumka),
+      tram: rem(cd.tram),
+    },
+    livingLanes: {
+      red: state.runners.red.alive,
+      blue: state.runners.blue.alive,
+      green: state.runners.green.alive,
+    },
+    hauntPoints: player.hauntPoints,
+    legionPoints: player.isFreeGhost ? 0 : teamRunner.legionHauntPoints,
+    revivalCost: REVIVAL_COST,
+    canRevive: !player.isFreeGhost && !teamRunner.alive && !teamRunner.revivedOnce,
+    comboHint: getComboHintLane(state),
+  };
 }
 
 /**
@@ -167,6 +210,21 @@ export function serializeProjector(
     }
   }
 
+  const ghostCounts: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+  for (const player of state.players.values()) {
+    if (player.isFreeGhost || !state.runners[player.team].alive) {
+      ghostCounts[player.team] += 1;
+    }
+  }
+
+  const hauntHazards: ProjectorGhostHazard[] = state.ghostHazards.map((h) => ({
+    id: h.id,
+    lane: h.lane,
+    hazard: h.hazard,
+    telegraphRemainingMs: Math.max(0, Math.round(h.liveAtMs - state.elapsedMs)),
+    isCombo: h.isCombo,
+  }));
+
   return {
     t: 'frame',
     serverTime,
@@ -179,10 +237,12 @@ export function serializeProjector(
     joinUrl,
     playerCount: state.players.size,
     teamCounts: cache.teamCounts,
+    ghostCounts,
     mute: state.mute,
     reduceMotion: state.reduceMotion,
     runners,
     obstacles,
+    hauntHazards,
     votes: cache.teamVotes,
     ticker: cache.ticker,
     auditPanel: buildProjectorAuditPanel(state),

@@ -53,4 +53,14 @@ export class SoundEffects {
     this.playTone(480, 120, 'sawtooth', 0.14);
     setTimeout(() => this.playTone(620, 180, 'sawtooth', 0.14), 120);
   }
+
+  playCombo(): void {
+    this.playTone(220, 150, 'sawtooth', 0.2);
+    setTimeout(() => this.playTone(440, 220, 'square', 0.18), 110);
+  }
+
+  playRevival(): void {
+    this.playTone(392, 160, 'triangle', 0.18);
+    setTimeout(() => this.playTone(523, 240, 'triangle', 0.2), 140);
+  }
 }
