@@ -10,6 +10,7 @@ import {
   type TeamId,
 } from '@lane-wars/shared';
 import { FirstPersonRunnerCanvas } from './runnerCanvas.js';
+import { RunnerScene3D, type RunnerRenderer } from './scene3d/runnerScene3d.js';
 import { PlaySocketClient } from './wsClient.js';
 
 const STORAGE_KEY = 'lane_wars_pack_session_v2';
@@ -66,7 +67,24 @@ const resultStats = el<HTMLElement>('result-stats');
 const resultAwards = el<HTMLElement>('result-awards');
 const btnNewMatch = el<HTMLButtonElement>('btn-new-match');
 
-const runnerCanvas = new FirstPersonRunnerCanvas(runnerCanvasEl);
+function createRunnerRenderer(canvas: HTMLCanvasElement): RunnerRenderer {
+  try {
+    return new RunnerScene3D(canvas);
+  } catch (err) {
+    console.warn('[runner] WebGL unavailable, falling back to 2D canvas:', err);
+    const fallbackCanvas = document.createElement('canvas');
+    fallbackCanvas.id = canvas.id;
+    fallbackCanvas.className = canvas.className;
+    canvas.replaceWith(fallbackCanvas);
+    return new FirstPersonRunnerCanvas(fallbackCanvas);
+  }
+}
+
+const runnerCanvas = createRunnerRenderer(runnerCanvasEl);
+
+const hazardBanner = document.createElement('div');
+hazardBanner.className = 'hazard-banner hidden';
+runnerStage.appendChild(hazardBanner);
 
 let latestSnap: SnapshotMessage | null = null;
 let latestGhost: GhostStateMessage | null = null;
@@ -228,6 +246,18 @@ function renderSnapshot(snap: SnapshotMessage): void {
   runnerScore.textContent = `${snap.score} pts`;
   runnerAlivePill.textContent = snap.paused ? 'PAUSED' : `Alive: ${snap.aliveCount}/${snap.playerCount}`;
   dashLabel.textContent = `Dash: ${snap.dashCharges}`;
+
+  const activeHaz = snap.ghostHazards[0];
+  if (activeHaz) {
+    const label = activeHaz.isCombo
+      ? '⚠ TRAM RUSH! JUMP!'
+      : `👻 ${activeHaz.hazard.replace('_', ' ').toUpperCase()}!`;
+    hazardBanner.textContent = label;
+    hazardBanner.classList.toggle('combo', activeHaz.isCombo);
+    hazardBanner.classList.remove('hidden');
+  } else {
+    hazardBanner.classList.add('hidden');
+  }
 
   runnerCanvas.update({
     team: snap.team,

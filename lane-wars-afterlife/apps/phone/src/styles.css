@@ -274,6 +274,30 @@ h1 {
   pointer-events: none;
 }
 
+.hazard-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  background: rgba(109, 40, 217, 0.9);
+  border: 2px solid var(--accent);
+  color: #fff8e7;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  padding: 5px 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.hazard-banner.combo {
+  background: rgba(220, 38, 38, 0.94);
+  border-color: #fef08a;
+}
+
 .controls-dock {
   display: flex;
   flex-direction: column;
