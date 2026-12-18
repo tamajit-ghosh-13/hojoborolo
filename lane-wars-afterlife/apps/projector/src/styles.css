@@ -1,12 +1,13 @@
 :root {
-  --bg: #080a10;
-  --surface: rgba(20, 24, 36, 0.9);
-  --text: #f8fafc;
-  --muted: #94a3b8;
+  --bg: #110924;
+  --surface: rgba(24, 15, 44, 0.94);
+  --text: #fff8e7;
+  --muted: #cbbbe8;
   --team-red: #ff4d5a;
   --team-blue: #3b9eff;
   --team-green: #2bd47d;
   --accent: #ffd166;
+  --gold-border: #e8b84b;
 }
 
 * {
@@ -32,6 +33,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  background: radial-gradient(circle at 60% 35%, #2b1652 0%, #110924 72%);
 }
 
 #road-canvas {
@@ -43,47 +45,51 @@ body {
 
 .qr-box {
   position: absolute;
-  top: 24px;
-  right: 28px;
+  top: 18px;
+  left: 24px;
   background: var(--surface);
-  border: 2px solid rgba(255, 255, 255, 0.14);
+  border: 3px solid var(--gold-border);
+  box-shadow: 0 8px 26px rgba(8, 4, 18, 0.72), inset 0 0 0 1px rgba(255, 209, 102, 0.25);
   border-radius: 18px;
-  padding: 14px;
+  padding: 12px 16px;
   display: flex;
   align-items: center;
   gap: 14px;
   transition: transform 0.35s ease;
+  z-index: 20;
 }
 
 .qr-box.compact {
-  transform: scale(0.76);
-  transform-origin: top right;
+  transform: scale(0.84);
+  transform-origin: top left;
 }
 
 #qr-img {
-  width: 132px;
-  height: 132px;
-  background: #fff;
+  width: 112px;
+  height: 112px;
+  background: #fffdf5;
   border-radius: 10px;
   padding: 6px;
+  border: 2px solid var(--gold-border);
 }
 
 .qr-label {
-  font-size: 16px;
-  letter-spacing: 0.12em;
+  font-size: 15px;
+  letter-spacing: 0.14em;
   color: var(--accent);
   font-weight: 800;
 }
 
 .room-code {
-  font-size: 46px;
+  font-size: 42px;
   font-weight: 900;
   letter-spacing: 0.08em;
   line-height: 1.05;
+  color: #ffffff;
 }
 
 .player-count {
-  font-size: 20px;
+  font-size: 19px;
   color: var(--muted);
   font-weight: 700;
 }
@@ -92,24 +98,111 @@ body {
   position: absolute;
   left: 24px;
   right: 24px;
-  bottom: 18px;
+  bottom: 14px;
   background: var(--surface);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 2.5px solid var(--gold-border);
+  box-shadow: 0 6px 22px rgba(8, 4, 18, 0.75), inset 0 0 0 1px rgba(255, 209, 102, 0.2);
   border-radius: 14px;
-  padding: 12px 20px;
+  padding: 10px 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 800;
-  min-height: 58px;
+  min-height: 54px;
+  z-index: 20;
 }
 
 .ticker-item {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+@media (max-width: 1550px) {
+  .qr-box {
+    top: 12px;
+    left: 16px;
+    padding: 9px 12px;
+    gap: 10px;
+    border-width: 2px;
+  }
+
+  #qr-img {
+    width: 82px;
+    height: 82px;
+    padding: 4px;
+  }
+
+  .qr-label {
+    font-size: 12px;
+  }
+
+  .room-code {
+    font-size: 30px;
+  }
+
+  .player-count {
+    font-size: 15px;
+  }
+
+  .ticker {
+    left: 16px;
+    right: 16px;
+    bottom: 10px;
+    padding: 7px 14px;
+    min-height: 40px;
+    font-size: 17px;
+  }
+
+  .reveal-modal {
+    inset: 16px;
+    padding: 18px 22px;
+    gap: 12px;
+    max-width: calc(100vw - 32px);
+  }
+
+  .reveal-eyebrow {
+    font-size: 15px;
+  }
+
+  .reveal-header h1 {
+    font-size: 36px;
+  }
+
+  .reveal-col {
+    padding: 12px;
+    gap: 8px;
+  }
+
+  .reveal-col h2 {
+    font-size: 22px;
+  }
+
+  .reveal-card {
+    padding: 8px 11px;
+    font-size: 16px;
+  }
+
+  .reveal-roast {
+    font-size: 13px;
+  }
+
+  .reveal-defectors-grid {
+    gap: 8px;
+  }
+
+  .reveal-defectors-grid .reveal-card {
+    padding: 7px 10px;
+    font-size: 15px;
+    line-height: 1.22;
+  }
+
+  .reveal-defectors-grid .reveal-roast {
+    font-size: 12.5px;
+    margin-top: 3px;
+  }
 }
 
 .hidden {
@@ -120,8 +213,9 @@ body {
   position: absolute;
   inset: 28px;
   z-index: 50;
-  background: #0a0d14;
+  background: linear-gradient(160deg, rgba(25, 15, 48, 0.98) 0%, rgba(15, 9, 30, 0.98) 100%);
   border: 3px solid var(--accent);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.85), inset 0 0 0 2px rgba(255, 209, 102, 0.25);
   border-radius: 24px;
   padding: 28px 32px;
   display: flex;
@@ -145,15 +239,21 @@ body {
 
 .reveal-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 0.85fr);
   gap: 18px;
   flex: 1;
   min-height: 0;
 }
 
+.reveal-defectors-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .reveal-col {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1.5px solid rgba(232, 184, 75, 0.38);
   border-radius: 16px;
   padding: 18px;
   display: flex;
@@ -170,7 +270,8 @@ body {
 }
 
 .reveal-card {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(18, 10, 36, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 12px;
   padding: 12px 14px;
   font-size: 22px;
