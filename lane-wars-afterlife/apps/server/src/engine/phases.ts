@@ -2,102 +2,75 @@ import {
   ACT_I_DURATION_S,
   ACT_II_DURATION_S,
   ACT_III_DURATION_S,
-  AUDIT_EVERY_S,
   BEAT_MS,
-  CHIPS_START,
   DASH_CHARGES_START,
   EVENT_LOG_LIMIT,
   HEARTS,
   ROOM_CODE_LENGTH,
   SPOOK_START,
   TEAM_ORDER,
-  THE_DROP_DURATION_S,
-  WINDOW_ROTATE_S,
   type ActionType,
   type AwardEntry,
   type BaseHazardKind,
-  type DefectorReveal,
+  type LastSurvivorSummary,
   type LeaderboardEntry,
   type PhaseKind,
-  type RoleKind,
   type RunnerAnimState,
   type TeamId,
-  type WindowKind,
+  type TeamPackSummary,
 } from '@lane-wars/shared';
-import {
-  openAudit,
-  resolveAudit,
-  type ActiveAuditState,
-  type AuditTeamOutcome,
-} from './audit.js';
 import { resolveBeat, type BeatPlayerOutcome } from './beat.js';
 import { regenSpookEnergy, type PendingGhostHazard } from './ghosts.js';
-import { assignRolesAndWindows, pickBalancedTeam, rotateWindows } from './roles.js';
+import { assignLaneSlot, pickBalancedTeam } from './roles.js';
 import type { SeededRng } from './rng.js';
-import { pickDefectorRoast } from './roasts.js';
 
 export interface PlayerState {
   id: string;
   displayName: string;
   token: string;
   team: TeamId;
-  role: RoleKind;
-  wasGlitched: boolean;
-  windowKind: WindowKind;
-  isFreeGhost: boolean;
-  ejectedAtBeat: number | null;
-  ejectedAtMs: number | null;
+  laneSlot: number;
+  hearts: number;
+  maxHearts: number;
+  dashCharges: number;
+  alive: boolean;
+  diedAtBeat: number | null;
+  survivedBeats: number;
+  distance: number;
+  animState: RunnerAnimState;
+  lastAction: ActionType;
+  currentAction: ActionType | null;
+  currentActionBeat: number;
   spookEnergy: number;
   hazardCooldownsUntil: Record<BaseHazardKind, number>;
   hauntPoints: number;
   hauntsPlaced: number;
   score: number;
-  chips: number;
+  dodges: number;
+  coinsCollected: number;
+  dashesUsed: number;
+  lastScoreDelta: number;
   connected: boolean;
   lastSeenAt: number;
   isBot: boolean;
-  seedOffset: number;
-  currentVote: ActionType | null;
-  currentVoteBeat: number;
-  currentDouble: boolean;
-  lastVoteElapsedMs: number;
-  correctVotes: number;
-  totalVotes: number;
-  contrarianPoints: number;
-  glitchedWrongVotes: number;
-  heartsCaused: number;
-  lastScoreDelta: number;
 }
 
-export interface TeamRunnerState {
+export interface TeamLegionState {
   team: TeamId;
   laneIndex: number;
-  hearts: number;
-  maxHearts: number;
-  shield: number;
-  dashCharges: number;
-  alive: boolean;
-  distrustUntilMs: number;
   legionHauntPoints: number;
   revivedOnce: boolean;
-  state: RunnerAnimState;
-  distance: number;
-  lastAction: ActionType;
-  lastActionBeat: number;
-  diedAtBeat: number | null;
 }
 
 export type GameEvent =
   | { t: 'phase'; beat: number; from: PhaseKind; to: PhaseKind }
-  | { t: 'death'; beat: number; team: TeamId; heartsLeft: number }
-  | { t: 'chaos'; beat: number; team: TeamId; action: ActionType }
+  | { t: 'death'; beat: number; team: TeamId; playerId: string; displayName: string }
   | { t: 'join'; beat: number; playerId: string; team: TeamId }
-  | { t: 'audit'; beat: number; team: TeamId; ejectedId: string | null; wasDefector: boolean | null }
   | { t: 'combo'; beat: number; lane: TeamId; contributors: number }
-  | { t: 'revival'; beat: number; team: TeamId; hearts: number };
+  | { t: 'revival'; beat: number; team: TeamId; playerId: string; playerName: string; hearts: number };
 
 export interface RoomOverlay {
-  kind: 'chaos' | 'phase' | 'hit' | 'audit' | 'combo' | 'revival';
+  kind: 'phase' | 'hit' | 'combo' | 'revival';
   text: string;
   team?: TeamId;
   expiresAtMs: number;
@@ -105,7 +78,7 @@ export interface RoomOverlay {
 
 export interface RevealBundle {
   winningTeam: TeamId | null;
-  defectors: DefectorReveal[];
+  lastSurvivor: LastSurvivorSummary | null;
   awards: AwardEntry[];
   leaderboard: LeaderboardEntry[];
 }
@@ -118,17 +91,14 @@ export interface RoomState {
   elapsedMs: number;
   phaseElapsedMs: number;
   beatElapsedMs: number;
-  windowRotateElapsedMs: number;
-  auditElapsedMs: number;
-  nextAuditId: number;
-  activeAudit: ActiveAuditState | null;
   nextHazardId: number;
   ghostHazards: PendingGhostHazard[];
+  startingTeamCount: number;
   paused: boolean;
   mute: boolean;
   reduceMotion: boolean;
   players: Map<string, PlayerState>;
-  runners: Record<TeamId, TeamRunnerState>;
+  teams: Record<TeamId, TeamLegionState>;
   eventLog: GameEvent[];
   overlay: RoomOverlay | null;
   revealCache: RevealBundle | null;
@@ -143,23 +113,12 @@ export function generateRoomCode(rng: SeededRng): string {
   return code;
 }
 
-function createInitialRunner(team: TeamId, laneIndex: number): TeamRunnerState {
+function createTeamLegion(team: TeamId, laneIndex: number): TeamLegionState {
   return {
     team,
     laneIndex,
-    hearts: HEARTS,
-    maxHearts: HEARTS,
-    shield: 0,
-    dashCharges: DASH_CHARGES_START,
-    alive: true,
-    distrustUntilMs: 0,
     legionHauntPoints: 0,
     revivedOnce: false,
-    state: 'run',
-    distance: 0,
-    lastAction: 'hold',
-    lastActionBeat: -1,
-    diedAtBeat: null,
   };
 }
 
@@ -172,20 +131,17 @@ export function createRoomState(seed: number, roomCode: string): RoomState {
     elapsedMs: 0,
     phaseElapsedMs: 0,
     beatElapsedMs: 0,
-    windowRotateElapsedMs: 0,
-    auditElapsedMs: 0,
-    nextAuditId: 1,
-    activeAudit: null,
     nextHazardId: 1,
     ghostHazards: [],
+    startingTeamCount: 0,
     paused: false,
     mute: false,
     reduceMotion: false,
     players: new Map(),
-    runners: {
-      red: createInitialRunner('red', 0),
-      blue: createInitialRunner('blue', 1),
-      green: createInitialRunner('green', 2),
+    teams: {
+      red: createTeamLegion('red', 0),
+      blue: createTeamLegion('blue', 1),
+      green: createTeamLegion('green', 2),
     },
     eventLog: [],
     overlay: null,
@@ -199,33 +155,88 @@ export function appendEvents(log: readonly GameEvent[], incoming: readonly GameE
   if (merged.length <= EVENT_LOG_LIMIT) {
     return merged;
   }
-  const critical = merged.filter((e) => e.t === 'phase' || e.t === 'death' || e.t === 'audit');
+  const critical = merged.filter((e) => e.t === 'phase' || e.t === 'death' || e.t === 'revival');
   const recent = merged.slice(-(EVENT_LOG_LIMIT - Math.min(critical.length, 500)));
-  const combined = [...critical.slice(0, 500), ...recent];
-  return combined.slice(-EVENT_LOG_LIMIT);
+  return [...critical.slice(0, 500), ...recent].slice(-EVENT_LOG_LIMIT);
+}
+
+export function computeTeamSummaries(
+  players: ReadonlyMap<string, PlayerState>,
+  teams: Record<TeamId, TeamLegionState>,
+): Record<TeamId, TeamPackSummary> {
+  const summaries: Record<TeamId, TeamPackSummary> = {
+    red: {
+      team: 'red',
+      aliveCount: 0,
+      totalCount: 0,
+      ghostCount: 0,
+      topDistance: 0,
+      revivedOnce: teams.red.revivedOnce,
+    },
+    blue: {
+      team: 'blue',
+      aliveCount: 0,
+      totalCount: 0,
+      ghostCount: 0,
+      topDistance: 0,
+      revivedOnce: teams.blue.revivedOnce,
+    },
+    green: {
+      team: 'green',
+      aliveCount: 0,
+      totalCount: 0,
+      ghostCount: 0,
+      topDistance: 0,
+      revivedOnce: teams.green.revivedOnce,
+    },
+  };
+
+  for (const p of players.values()) {
+    const s = summaries[p.team];
+    s.totalCount += 1;
+    if (p.alive) s.aliveCount += 1;
+    else s.ghostCount += 1;
+    if (p.distance > s.topDistance) s.topDistance = Number(p.distance.toFixed(1));
+  }
+
+  return summaries;
 }
 
 /**
- * Adds a player (or late joiner during Act I/II/III). Late joiners are always Crew
- * and never Defector or Glitched.
+ * Adds a player to the room, auto-balancing team unless a loopback-verified
+ * `preferredTeam` is provided (used by Host `balance_lanes` bot spawning).
  */
 export function addPlayerToRoom(
   state: RoomState,
-  input: { id: string; displayName: string; token: string; isBot: boolean; nowMs: number },
+  input: {
+    id: string;
+    displayName: string;
+    token: string;
+    isBot: boolean;
+    nowMs: number;
+    preferredTeam?: TeamId;
+  },
 ): { state: RoomState; player: PlayerState } {
   const existingPlayers = Array.from(state.players.values());
-  const team = pickBalancedTeam(existingPlayers);
+  const team = input.preferredTeam ?? pickBalancedTeam(existingPlayers);
+  const teamSizeBefore = existingPlayers.filter((p) => p.team === team).length;
   const player: PlayerState = {
     id: input.id,
     displayName: input.displayName,
     token: input.token,
     team,
-    role: 'crew',
-    wasGlitched: false,
-    windowKind: 'eyes',
-    isFreeGhost: false,
-    ejectedAtBeat: null,
-    ejectedAtMs: null,
+    laneSlot: assignLaneSlot(teamSizeBefore),
+    hearts: HEARTS,
+    maxHearts: HEARTS,
+    dashCharges: DASH_CHARGES_START,
+    alive: true,
+    diedAtBeat: null,
+    survivedBeats: 0,
+    distance: 0,
+    animState: 'run',
+    lastAction: 'hold',
+    currentAction: null,
+    currentActionBeat: -1,
     spookEnergy: SPOOK_START,
     hazardCooldownsUntil: {
       pothole: 0,
@@ -238,21 +249,13 @@ export function addPlayerToRoom(
     hauntPoints: 0,
     hauntsPlaced: 0,
     score: 0,
-    chips: CHIPS_START,
+    dodges: 0,
+    coinsCollected: 0,
+    dashesUsed: 0,
+    lastScoreDelta: 0,
     connected: true,
     lastSeenAt: input.nowMs,
     isBot: input.isBot,
-    seedOffset: state.players.size + 1,
-    currentVote: null,
-    currentVoteBeat: -1,
-    currentDouble: false,
-    lastVoteElapsedMs: -10_000,
-    correctVotes: 0,
-    totalVotes: 0,
-    contrarianPoints: 0,
-    glitchedWrongVotes: 0,
-    heartsCaused: 0,
-    lastScoreDelta: 0,
   };
 
   const nextPlayers = new Map(state.players);
@@ -274,31 +277,16 @@ export function removePlayerFromRoom(state: RoomState, playerId: string): RoomSt
   if (!state.players.has(playerId)) return state;
   const nextPlayers = new Map(state.players);
   nextPlayers.delete(playerId);
-
-  let nextAudit = state.activeAudit;
-  if (nextAudit) {
-    const nextVotes = new Map<string, string | null>();
-    for (const [voterId, targetId] of nextAudit.votes) {
-      if (voterId === playerId || targetId === playerId) continue;
-      nextVotes.set(voterId, targetId);
-    }
-    nextAudit = { ...nextAudit, votes: nextVotes };
-  }
-
   return {
     ...state,
     players: nextPlayers,
-    activeAudit: nextAudit,
   };
 }
 
-export function startMatch(state: RoomState, rng: SeededRng): RoomState {
+export function startMatch(state: RoomState): RoomState {
   if (state.phase !== 'lobby') return state;
-  const assigned = assignRolesAndWindows(Array.from(state.players.values()), rng);
-  const nextPlayers = new Map<string, PlayerState>();
-  for (const p of assigned) {
-    nextPlayers.set(p.id, p);
-  }
+  const teamPresence = new Set<TeamId>();
+  for (const p of state.players.values()) teamPresence.add(p.team);
 
   return {
     ...state,
@@ -307,13 +295,11 @@ export function startMatch(state: RoomState, rng: SeededRng): RoomState {
     elapsedMs: 0,
     phaseElapsedMs: 0,
     beatElapsedMs: 0,
-    windowRotateElapsedMs: 0,
-    auditElapsedMs: 0,
+    startingTeamCount: teamPresence.size,
     paused: false,
-    players: nextPlayers,
     overlay: {
       kind: 'phase',
-      text: 'ACT I: TRUST YOUR EYES',
+      text: 'RUN! LAST LANE WINS!',
       expiresAtMs: 2200,
     },
     eventLog: appendEvents(state.eventLog, [
@@ -324,96 +310,86 @@ export function startMatch(state: RoomState, rng: SeededRng): RoomState {
 
 export function buildLeaderboard(players: ReadonlyMap<string, PlayerState>): LeaderboardEntry[] {
   return Array.from(players.values())
-    .sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName))
+    .sort(
+      (a, b) =>
+        Number(b.alive) - Number(a.alive) ||
+        b.score - a.score ||
+        b.distance - a.distance ||
+        a.displayName.localeCompare(b.displayName),
+    )
     .map((p) => ({
       playerId: p.id,
       displayName: p.displayName,
       team: p.team,
       score: p.score,
+      alive: p.alive,
     }));
 }
 
 export function computeRevealBundle(state: RoomState): RevealBundle {
   const leaderboard = buildLeaderboard(state.players);
   const playersArr = Array.from(state.players.values());
+  const summaries = computeTeamSummaries(state.players, state.teams);
 
-  const runnersSorted = TEAM_ORDER.map((t) => state.runners[t]).sort(
+  const sortedTeams = TEAM_ORDER.map((t) => summaries[t])
+    .filter((s) => s.totalCount > 0)
+    .sort((a, b) => {
+      if (b.aliveCount !== a.aliveCount) return b.aliveCount - a.aliveCount;
+      const heartsA = playersArr
+        .filter((p) => p.team === a.team && p.alive)
+        .reduce((acc, p) => acc + p.hearts, 0);
+      const heartsB = playersArr
+        .filter((p) => p.team === b.team && p.alive)
+        .reduce((acc, p) => acc + p.hearts, 0);
+      if (heartsB !== heartsA) return heartsB - heartsA;
+      return b.topDistance - a.topDistance;
+    });
+
+  const winningTeam = sortedTeams[0]?.team ?? null;
+
+  const survivorCandidate = [...playersArr].sort(
     (a, b) =>
       Number(b.alive) - Number(a.alive) ||
+      b.survivedBeats - a.survivedBeats ||
       b.hearts - a.hearts ||
       b.distance - a.distance,
-  );
-  const winningTeam = runnersSorted[0]?.team ?? null;
+  )[0];
 
-  const defectors: DefectorReveal[] = playersArr
-    .filter((p) => p.role === 'defector')
-    .sort((a, b) => b.heartsCaused - a.heartsCaused || b.score - a.score)
-    .map((p, idx) => ({
-      playerId: p.id,
-      displayName: p.displayName,
-      team: p.team,
-      heartsCaused: p.heartsCaused,
-      score: p.score,
-      roast: pickDefectorRoast(idx),
-    }));
+  const lastSurvivor: LastSurvivorSummary | null = survivorCandidate
+    ? {
+        playerId: survivorCandidate.id,
+        displayName: survivorCandidate.displayName,
+        team: survivorCandidate.team,
+        hearts: survivorCandidate.hearts,
+        distance: Number(survivorCandidate.distance.toFixed(1)),
+        survivedBeats: survivorCandidate.survivedBeats,
+      }
+    : null;
 
   const awards: AwardEntry[] = [];
-
-  const topTrusted = [...playersArr]
-    .filter((p) => p.role === 'crew')
-    .sort((a, b) => b.correctVotes - a.correctVotes)[0];
-  if (topTrusted) {
+  if (lastSurvivor) {
     awards.push({
-      id: 'most_trusted',
-      title: 'Most Trusted',
-      winnerName: topTrusted.displayName,
-      team: topTrusted.team,
-      detail: `${topTrusted.correctVotes} safe calls`,
+      id: 'last_survivor',
+      title: 'Last Survivor',
+      winnerName: lastSurvivor.displayName,
+      team: lastSurvivor.team,
+      detail: lastSurvivor.hearts > 0 ? `${lastSurvivor.hearts} ♥ left` : `${lastSurvivor.survivedBeats} beats`,
     });
   }
 
-  const topBetrayer = defectors.find((d) => {
-    const p = state.players.get(d.playerId);
-    return p && !p.isFreeGhost;
-  }) ?? defectors[0];
-  if (topBetrayer) {
+  const topCoins = [...playersArr].sort((a, b) => b.coinsCollected - a.coinsCollected)[0];
+  if (topCoins && topCoins.coinsCollected > 0) {
     awards.push({
-      id: 'biggest_betrayer',
-      title: 'Biggest Betrayer',
-      winnerName: topBetrayer.displayName,
-      team: topBetrayer.team,
-      detail: `${topBetrayer.heartsCaused} hearts drained`,
+      id: 'coin_magnet',
+      title: 'Coin Magnet',
+      winnerName: topCoins.displayName,
+      team: topCoins.team,
+      detail: `${topCoins.coinsCollected} coin streaks`,
     });
   }
 
-  const topContrarian = [...playersArr].sort((a, b) => b.contrarianPoints - a.contrarianPoints)[0];
-  if (topContrarian && topContrarian.contrarianPoints > 0) {
-    awards.push({
-      id: 'contrarian_genius',
-      title: 'Contrarian Genius',
-      winnerName: topContrarian.displayName,
-      team: topContrarian.team,
-      detail: `${topContrarian.contrarianPoints} pts against the crowd`,
-    });
-  }
-
-  const topCursed = [...playersArr]
-    .filter((p) => p.wasGlitched)
-    .sort((a, b) => b.glitchedWrongVotes - a.glitchedWrongVotes)[0];
-  if (topCursed) {
-    awards.push({
-      id: 'cursed_eyes',
-      title: 'Cursed Eyes',
-      winnerName: topCursed.displayName,
-      team: topCursed.team,
-      detail: `${topCursed.glitchedWrongVotes} glitched misleads`,
-    });
-  }
-
-  const topGhost = [...playersArr]
-    .filter((p) => p.hauntPoints > 0)
-    .sort((a, b) => b.hauntPoints - a.hauntPoints)[0];
-  if (topGhost) {
+  const topGhost = [...playersArr].sort((a, b) => b.hauntPoints - a.hauntPoints)[0];
+  if (topGhost && topGhost.hauntPoints > 0) {
     awards.push({
       id: 'ghost_of_the_night',
       title: 'Ghost of the Night',
@@ -423,9 +399,31 @@ export function computeRevealBundle(state: RoomState): RevealBundle {
     });
   }
 
+  const topDash = [...playersArr].sort((a, b) => b.dashesUsed - a.dashesUsed)[0];
+  if (topDash && topDash.dashesUsed > 0) {
+    awards.push({
+      id: 'dash_master',
+      title: 'Dash Master',
+      winnerName: topDash.displayName,
+      team: topDash.team,
+      detail: `${topDash.dashesUsed} dashes`,
+    });
+  }
+
+  const topDodger = [...playersArr].sort((a, b) => b.dodges - a.dodges)[0];
+  if (topDodger && topDodger.dodges > 0) {
+    awards.push({
+      id: 'iron_runner',
+      title: 'Iron Runner',
+      winnerName: topDodger.displayName,
+      team: topDodger.team,
+      detail: `${topDodger.dodges} clean dodges`,
+    });
+  }
+
   return {
     winningTeam,
-    defectors,
+    lastSurvivor,
     awards,
     leaderboard,
   };
@@ -433,29 +431,24 @@ export function computeRevealBundle(state: RoomState): RevealBundle {
 
 export function transitionPhase(state: RoomState, to: PhaseKind): RoomState {
   if (state.phase === to) return state;
-  if (to === 'epilogue') {
-    return endMatch(state);
-  }
+  if (to === 'epilogue') return endMatch(state);
 
   const overlayText =
-    to === 'the_drop'
-      ? 'SABOTAGE DETECTED!'
-      : to === 'act2'
-        ? 'ACT II: THE HUNT'
-        : to === 'act3'
-          ? 'ACT III: SUDDEN DEATH'
-          : 'ACT I: TRUST YOUR EYES';
+    to === 'act2'
+      ? 'SPEED RAMP! GHOSTS RISE!'
+      : to === 'act3'
+        ? 'SUDDEN DEATH!'
+        : 'RUN! LAST LANE WINS!';
 
   return {
     ...state,
     phase: to,
     phaseElapsedMs: 0,
     beatElapsedMs: 0,
-    auditElapsedMs: 0,
     overlay: {
       kind: 'phase',
       text: overlayText,
-      expiresAtMs: state.elapsedMs + (to === 'the_drop' ? THE_DROP_DURATION_S * 1000 : 2400),
+      expiresAtMs: state.elapsedMs + 2200,
     },
     eventLog: appendEvents(state.eventLog, [
       { t: 'phase', beat: state.beat, from: state.phase, to },
@@ -466,8 +459,6 @@ export function transitionPhase(state: RoomState, to: PhaseKind): RoomState {
 export function skipCurrentAct(state: RoomState): RoomState {
   switch (state.phase) {
     case 'act1':
-      return transitionPhase(state, 'the_drop');
-    case 'the_drop':
       return transitionPhase(state, 'act2');
     case 'act2':
       return transitionPhase(state, 'act3');
@@ -485,12 +476,11 @@ export function endMatch(state: RoomState): RoomState {
   return {
     ...state,
     phase: 'epilogue',
-    activeAudit: null,
     paused: false,
     revealCache,
     overlay: {
       kind: 'phase',
-      text: 'THE REVEAL',
+      text: 'MATCH OVER!',
       expiresAtMs: state.elapsedMs + 3000,
     },
     eventLog: appendEvents(state.eventLog, [
@@ -500,20 +490,29 @@ export function endMatch(state: RoomState): RoomState {
 }
 
 /**
- * Resets a finished or active room back to the Lobby with a fresh seed while
- * preserving existing players' seats, connections, and re-balanced teams.
+ * Resets a room back to Lobby with a fresh seed while keeping connected seats and roomCode.
  */
 export function resetRoomForNewMatch(state: RoomState, newSeed: number): RoomState {
   const nextPlayers = new Map<string, PlayerState>();
+  const teamCounters: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+
   for (const [id, p] of state.players) {
+    const slot = assignLaneSlot(teamCounters[p.team]);
+    teamCounters[p.team] += 1;
     nextPlayers.set(id, {
       ...p,
-      role: 'crew',
-      wasGlitched: false,
-      windowKind: 'eyes',
-      isFreeGhost: false,
-      ejectedAtBeat: null,
-      ejectedAtMs: null,
+      laneSlot: slot,
+      hearts: HEARTS,
+      maxHearts: HEARTS,
+      dashCharges: DASH_CHARGES_START,
+      alive: true,
+      diedAtBeat: null,
+      survivedBeats: 0,
+      distance: 0,
+      animState: 'run',
+      lastAction: 'hold',
+      currentAction: null,
+      currentActionBeat: -1,
       spookEnergy: SPOOK_START,
       hazardCooldownsUntil: {
         pothole: 0,
@@ -526,16 +525,9 @@ export function resetRoomForNewMatch(state: RoomState, newSeed: number): RoomSta
       hauntPoints: 0,
       hauntsPlaced: 0,
       score: 0,
-      chips: CHIPS_START,
-      currentVote: null,
-      currentVoteBeat: -1,
-      currentDouble: false,
-      lastVoteElapsedMs: -10_000,
-      correctVotes: 0,
-      totalVotes: 0,
-      contrarianPoints: 0,
-      glitchedWrongVotes: 0,
-      heartsCaused: 0,
+      dodges: 0,
+      coinsCollected: 0,
+      dashesUsed: 0,
       lastScoreDelta: 0,
     });
   }
@@ -548,31 +540,28 @@ export function resetRoomForNewMatch(state: RoomState, newSeed: number): RoomSta
   };
 }
 
+export interface RevivedNotice {
+  team: TeamId;
+  playerId: string;
+  playerName: string;
+}
+
 export interface TickResult {
   state: RoomState;
   beatResolved: boolean;
   playerOutcomes: BeatPlayerOutcome[];
-  auditOpened: boolean;
-  auditOutcomes: AuditTeamOutcome[];
-  revivedTeams: TeamId[];
+  revivals: RevivedNotice[];
   phaseChangedTo: PhaseKind | null;
   matchEnded: boolean;
 }
 
-/**
- * Advances simulation by deltaMs using pure state updates.
- * Drives Act I -> The Drop -> Act II -> Act III -> Epilogue, 75 s Audit cycles,
- * 45 s window rotation, and 1.2 s beat resolution.
- */
-export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng): TickResult {
+export function stepSimulation(state: RoomState, deltaMs: number): TickResult {
   if (state.phase === 'lobby' || state.phase === 'epilogue' || state.paused) {
     return {
       state,
       beatResolved: false,
       playerOutcomes: [],
-      auditOpened: false,
-      auditOutcomes: [],
-      revivedTeams: [],
+      revivals: [],
       phaseChangedTo: null,
       matchEnded: false,
     };
@@ -585,79 +574,20 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       ...state,
       elapsedMs: nextElapsed,
       phaseElapsedMs: nextPhaseElapsed,
+      beatElapsedMs: state.beatElapsedMs + deltaMs,
       overlay: state.overlay && nextElapsed < state.overlay.expiresAtMs ? state.overlay : null,
     },
     deltaMs,
   );
 
   let phaseChangedTo: PhaseKind | null = null;
-  let auditOpened = false;
-  let auditOutcomes: AuditTeamOutcome[] = [];
-  let revivedTeams: TeamId[] = [];
-
-  if (nextState.phase === 'the_drop') {
-    if (nextPhaseElapsed >= THE_DROP_DURATION_S * 1000) {
-      nextState = transitionPhase(nextState, 'act2');
-      nextState = openAudit(nextState);
-      auditOpened = Boolean(nextState.activeAudit);
-      phaseChangedTo = 'act2';
-    }
-    return {
-      state: nextState,
-      beatResolved: false,
-      playerOutcomes: [],
-      auditOpened,
-      auditOutcomes,
-      revivedTeams,
-      phaseChangedTo,
-      matchEnded: false,
-    };
-  }
-
-  const nextBeatElapsed = nextState.beatElapsedMs + deltaMs;
-  const nextRotateElapsed = nextState.windowRotateElapsedMs + deltaMs;
-  const nextAuditElapsed = nextState.auditElapsedMs + deltaMs;
-
-  nextState = {
-    ...nextState,
-    beatElapsedMs: nextBeatElapsed,
-    windowRotateElapsedMs: nextRotateElapsed,
-    auditElapsedMs: nextAuditElapsed,
-  };
-
-  if (nextRotateElapsed >= WINDOW_ROTATE_S * 1000) {
-    const rotated = rotateWindows(Array.from(nextState.players.values()), rng);
-    const rotatedMap = new Map<string, PlayerState>();
-    for (const p of rotated) {
-      rotatedMap.set(p.id, p);
-    }
-    nextState = {
-      ...nextState,
-      windowRotateElapsedMs: nextRotateElapsed - WINDOW_ROTATE_S * 1000,
-      players: rotatedMap,
-    };
-  }
-
-  // Handle active audit expiry or periodic audit opening in Act II / Act III.
-  if (nextState.activeAudit && nextElapsed >= nextState.activeAudit.endsAtMs) {
-    const resolvedAudit = resolveAudit(nextState);
-    nextState = resolvedAudit.state;
-    auditOutcomes = resolvedAudit.outcomes;
-  } else if (
-    !nextState.activeAudit &&
-    (nextState.phase === 'act2' || nextState.phase === 'act3') &&
-    nextAuditElapsed >= AUDIT_EVERY_S * 1000
-  ) {
-    nextState = openAudit(nextState);
-    auditOpened = Boolean(nextState.activeAudit);
-  }
-
   let beatResolved = false;
   let playerOutcomes: BeatPlayerOutcome[] = [];
+  let revivals: RevivedNotice[] = [];
 
   if (nextState.beatElapsedMs >= BEAT_MS) {
     const carryMs = nextState.beatElapsedMs - BEAT_MS;
-    const resolved = resolveBeat(nextState, rng);
+    const resolved = resolveBeat(nextState);
     nextState = {
       ...resolved.state,
       beatElapsedMs: carryMs,
@@ -665,27 +595,32 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
     };
     beatResolved = true;
     playerOutcomes = resolved.playerOutcomes;
-    revivedTeams = resolved.revivedTeams;
+    revivals = resolved.revivals;
   }
 
-  const anyAlive = TEAM_ORDER.some((t) => nextState.runners[t].alive);
-  if (!anyAlive) {
+  // Last-lane-standing victory check (solo tests stay alive until 0 living players).
+  const livingTeams = new Set<TeamId>();
+  for (const p of nextState.players.values()) {
+    if (p.alive) livingTeams.add(p.team);
+  }
+  const doneByElimination =
+    livingTeams.size === 0 || (nextState.startingTeamCount >= 2 && livingTeams.size <= 1);
+
+  if (nextState.players.size > 0 && doneByElimination) {
     nextState = endMatch(nextState);
     return {
       state: nextState,
       beatResolved,
       playerOutcomes,
-      auditOpened,
-      auditOutcomes,
-      revivedTeams,
+      revivals,
       phaseChangedTo: 'epilogue',
       matchEnded: true,
     };
   }
 
   if (nextState.phase === 'act1' && nextState.phaseElapsedMs >= ACT_I_DURATION_S * 1000) {
-    nextState = transitionPhase(nextState, 'the_drop');
-    phaseChangedTo = 'the_drop';
+    nextState = transitionPhase(nextState, 'act2');
+    phaseChangedTo = 'act2';
   } else if (nextState.phase === 'act2' && nextState.phaseElapsedMs >= ACT_II_DURATION_S * 1000) {
     nextState = transitionPhase(nextState, 'act3');
     phaseChangedTo = 'act3';
@@ -695,9 +630,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
       state: nextState,
       beatResolved,
       playerOutcomes,
-      auditOpened,
-      auditOutcomes,
-      revivedTeams,
+      revivals,
       phaseChangedTo: 'epilogue',
       matchEnded: true,
     };
@@ -707,9 +640,7 @@ export function stepSimulation(state: RoomState, deltaMs: number, rng: SeededRng
     state: nextState,
     beatResolved,
     playerOutcomes,
-    auditOpened,
-    auditOutcomes,
-    revivedTeams,
+    revivals,
     phaseChangedTo,
     matchEnded: false,
   };

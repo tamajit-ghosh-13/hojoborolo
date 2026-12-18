@@ -1,119 +1,68 @@
 import {
-  AUDIT_ACCUSE_BONUS,
-  CHIP_EARN_EVERY_BEATS,
-  CHIPS_MAX,
   COIN_BONUS,
-  DEFECTOR_EJECT_PENALTY,
-  DEFECTOR_HEART_LOSS_BONUS,
-  DEFECTOR_INFLUENCE_BONUS,
-  DEFECTOR_MISLEAD_BONUS,
-  PAYOUT_BASE,
-  PAYOUT_BEAT_MAX,
-  PAYOUT_CAP,
+  DASH_CHARGES_MAX,
+  DASH_REGEN_BEATS,
+  DODGE_BONUS,
   SURVIVAL_BONUS_PER_BEAT,
   type ActionType,
   type ObstacleKind,
 } from '@lane-wars/shared';
 
-export interface CrewBeatScoreInput {
-  runnerAlive: boolean;
-  votedThisBeat: boolean;
-  playerAction: ActionType;
-  playerSafe: boolean;
+export interface PlayerBeatScoreInput {
+  aliveAfterBeat: boolean;
+  actedThisBeat: boolean;
+  action: ActionType;
+  safe: boolean;
   obstacle: ObstacleKind | null;
-  doubleDown: boolean;
-  contrarianMult: number;
-  safeShare: number;
-  wasGlitched: boolean;
-  currentCorrectVotes: number;
-  currentChips: number;
+  currentDodges: number;
+  currentCoins: number;
+  currentDashCharges: number;
+  beat: number;
 }
 
-export interface CrewBeatScoreOutput {
+export interface PlayerBeatScoreOutput {
   scoreDelta: number;
-  isCorrectVote: boolean;
-  contrarianBonus: number;
-  glitchedMiss: boolean;
-  nextChips: number;
+  dodgedDelta: number;
+  coinsDelta: number;
+  nextDashCharges: number;
 }
 
 /**
- * Computes a Crew player's per-beat score using inverse-popularity contrarian payout.
+ * Computes an individual runner's per-beat score, dodges, coins, and dash regeneration.
  */
-export function scoreCrewBeat(input: CrewBeatScoreInput): CrewBeatScoreOutput {
-  let scoreDelta = input.runnerAlive ? SURVIVAL_BONUS_PER_BEAT : 0;
-  let isCorrectVote = false;
-  let contrarianBonus = 0;
-  let glitchedMiss = false;
-  let nextChips = input.currentChips;
-
-  if (!input.votedThisBeat) {
-    return { scoreDelta, isCorrectVote, contrarianBonus, glitchedMiss, nextChips };
+export function scorePlayerBeat(input: PlayerBeatScoreInput): PlayerBeatScoreOutput {
+  if (!input.aliveAfterBeat) {
+    return {
+      scoreDelta: 0,
+      dodgedDelta: 0,
+      coinsDelta: 0,
+      nextDashCharges: input.currentDashCharges,
+    };
   }
 
-  const optimalForCoin = input.obstacle !== 'coin_line' || input.playerAction === 'collect';
-  if (input.playerSafe && optimalForCoin) {
-    isCorrectVote = true;
-    const mult = input.doubleDown ? 2 : 1;
-    const baseGain = Math.round(PAYOUT_BASE * input.contrarianMult) * mult;
-    const coinExtra =
-      input.obstacle === 'coin_line' && input.playerAction === 'collect' ? COIN_BONUS : 0;
-    const earned = Math.min(PAYOUT_BEAT_MAX, baseGain + coinExtra);
-    scoreDelta += earned;
-    if (input.safeShare < 0.5) {
-      contrarianBonus = earned;
-    }
-    const nextCorrect = input.currentCorrectVotes + 1;
-    if (nextCorrect % CHIP_EARN_EVERY_BEATS === 0 && nextChips < CHIPS_MAX) {
-      nextChips += 1;
-    }
-  } else if (input.wasGlitched) {
-    glitchedMiss = true;
+  let scoreDelta = SURVIVAL_BONUS_PER_BEAT;
+  let dodgedDelta = 0;
+  let coinsDelta = 0;
+  let nextDashCharges = input.currentDashCharges;
+
+  if (input.obstacle === 'coin_line' && input.actedThisBeat && input.action === 'collect') {
+    scoreDelta += COIN_BONUS;
+    coinsDelta = 1;
+  } else if (
+    (input.obstacle === 'barrier_jump' || input.obstacle === 'overhead_slide') &&
+    input.safe
+  ) {
+    scoreDelta += DODGE_BONUS;
+    dodgedDelta = 1;
   }
 
-  return { scoreDelta, isCorrectVote, contrarianBonus, glitchedMiss, nextChips };
-}
-
-export interface DefectorBeatScoreInput {
-  runnerAlive: boolean;
-  votedThisBeat: boolean;
-  playerAction: ActionType;
-  safeAction: ActionType;
-  teamChosenAction: ActionType;
-  teamDamageTaken: number;
-  playerHarmfulVote: boolean;
-}
-
-export interface DefectorBeatScoreOutput {
-  scoreDelta: number;
-  heartsCausedDelta: number;
-}
-
-/**
- * Computes a Defector's per-beat score from hearts drained and influence when the team
- * follows a harmful action.
- */
-export function scoreDefectorBeat(input: DefectorBeatScoreInput): DefectorBeatScoreOutput {
-  let scoreDelta = input.runnerAlive ? SURVIVAL_BONUS_PER_BEAT : 0;
-  let heartsCausedDelta = 0;
-
-  if (input.teamDamageTaken > 0) {
-    scoreDelta += DEFECTOR_HEART_LOSS_BONUS;
-    heartsCausedDelta = 1;
-  } else if (input.votedThisBeat && input.playerHarmfulVote && input.teamChosenAction !== input.safeAction) {
-    scoreDelta += DEFECTOR_MISLEAD_BONUS;
-    if (input.playerAction === input.teamChosenAction) {
-      scoreDelta += DEFECTOR_INFLUENCE_BONUS;
-    }
+  if (
+    input.action !== 'dash' &&
+    (input.beat + 1) % DASH_REGEN_BEATS === 0 &&
+    nextDashCharges < DASH_CHARGES_MAX
+  ) {
+    nextDashCharges += 1;
   }
 
-  return { scoreDelta, heartsCausedDelta };
-}
-
-export function applyAuditCatchBonus(currentScore: number): number {
-  return currentScore + AUDIT_ACCUSE_BONUS;
-}
-
-export function applyDefectorEjectionPenalty(currentScore: number): number {
-  return Math.max(0, currentScore - DEFECTOR_EJECT_PENALTY);
+  return { scoreDelta, dodgedDelta, coinsDelta, nextDashCharges };
 }

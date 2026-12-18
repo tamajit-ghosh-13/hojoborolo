@@ -12,7 +12,8 @@ async function main(): Promise<void> {
   const running = await startGameServer({
     useLan,
     resumePath: resume ? path.resolve(process.cwd(), 'snapshot.json') : undefined,
-    spawnBotSwarm: (count, port, roomCode) => botManager.spawn(count, port, roomCode),
+    spawnBotSwarm: (count, port, roomCode, preferredTeam) =>
+      botManager.spawn(count, port, roomCode, preferredTeam),
   });
 
   const baseUrl = running.joinUrl.split('/?')[0] ?? `http://localhost:${running.port}`;

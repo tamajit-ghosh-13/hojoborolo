@@ -6,6 +6,7 @@ Budgets are defined in `.agent/rules/03-performance.md`. Record every load-test 
 |---|---|---|---|---|---|---|---|
 | 2026-12-18 | f1f24e5+step3 | 100 (34 ghosts, ~30s) | 0.4 / 1.0 / 1.5 | 1.89 (peak) / 0.77 | 84.9 | 0 / — | PASS |
 | 2026-12-18 | 99d736b+step4 | 100 (0→100 ghosts, 120s) | 0.4 / 1.1 / 1.7 | 3.78 (peak) / 0.95 | 84.8 | 0 / 0 | PASS |
+| 2026-12-19 | feat/first-person-pack | 100 (pack survival, 12s) | 0.3 / 1.0 / 2.0 | 1.30 (peak) / 1.22 | 77.9 | 0 / 0 | PASS |
 
 ## Budget Check (2026-12-18, 120s 100-client localhost run)
 - **Tick time p95 (< 5 ms):** `3.78 ms` peak, `0.95 ms` steady — PASS

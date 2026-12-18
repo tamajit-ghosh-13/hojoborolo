@@ -2,13 +2,13 @@ import type { TEAM_ORDER } from './balance.js';
 
 export type TeamId = (typeof TEAM_ORDER)[number];
 
-export type ActionType = 'jump' | 'slide' | 'hold' | 'dash' | 'collect';
+export const ACTION_ORDER = ['hold', 'jump', 'slide', 'dash', 'collect'] as const;
+export type ActionType = (typeof ACTION_ORDER)[number];
 
-export type WindowKind = 'eyes' | 'scout' | 'oracle' | 'blind';
+export const RUNNER_STATES = ['run', 'jump', 'slide', 'dash', 'collect', 'stagger', 'dead'] as const;
+export type RunnerAnimState = (typeof RUNNER_STATES)[number];
 
-export type RoleKind = 'crew' | 'defector';
-
-export type PhaseKind = 'lobby' | 'act1' | 'the_drop' | 'act2' | 'act3' | 'epilogue';
+export type PhaseKind = 'lobby' | 'act1' | 'act2' | 'act3' | 'epilogue';
 
 export type ObstacleKind = 'barrier_jump' | 'overhead_slide' | 'coin_line';
 
@@ -16,99 +16,69 @@ export type BaseHazardKind = 'pothole' | 'banana' | 'fake_coin' | 'dhaka' | 'jhu
 
 export type HazardKind = BaseHazardKind | 'tram_rush';
 
-export type RunnerAnimState = 'run' | 'jump' | 'slide' | 'dash' | 'collect' | 'stagger' | 'dead';
-
-export interface WindowObstacleCue {
+export interface UpcomingObstacle {
   beatOffset: number;
   etaMs: number;
-  kind?: ObstacleKind;
+  obstacle: ObstacleKind;
 }
 
-export type WindowView =
-  | {
-      kind: 'eyes';
-      upcoming: Array<{ beatOffset: number; etaMs: number; obstacle: ObstacleKind }>;
-    }
-  | {
-      kind: 'scout';
-      lanes: Record<TeamId, Array<{ beatOffset: number; etaMs: number; hasObstacle: boolean }>>;
-    }
-  | {
-      kind: 'oracle';
-      next: { beatOffset: number; etaMs: number; obstacle: ObstacleKind } | null;
-    }
-  | {
-      kind: 'blind';
-      impactCue: boolean;
-    };
+export interface IncomingGhostHazard {
+  id: string;
+  hazard: HazardKind;
+  telegraphRemainingMs: number;
+  isCombo: boolean;
+}
 
 export interface LeaderboardEntry {
   playerId: string;
   displayName: string;
   team: TeamId;
   score: number;
+  alive: boolean;
 }
 
 export interface AwardEntry {
-  id:
-    | 'most_trusted'
-    | 'biggest_betrayer'
-    | 'ghost_of_the_night'
-    | 'contrarian_genius'
-    | 'cursed_eyes'
-    | 'last_runner';
+  id: 'last_survivor' | 'coin_magnet' | 'ghost_of_the_night' | 'dash_master' | 'iron_runner';
   title: string;
   winnerName: string;
   team: TeamId;
   detail: string;
 }
 
-export interface DefectorReveal {
+export interface LastSurvivorSummary {
   playerId: string;
   displayName: string;
   team: TeamId;
-  heartsCaused: number;
-  score: number;
-  roast: string;
-}
-
-export interface AuditCandidate {
-  playerId: string;
-  displayName: string;
-}
-
-export interface ActiveAuditView {
-  auditId: number;
-  endsAt: number;
-  myTargetId: string | 'skip' | null;
-  candidates?: AuditCandidate[];
-}
-
-export interface ProjectorAuditTeamTally {
-  topTargetName: string | null;
-  skipPct: number;
-  votesCast: number;
-}
-
-export interface ProjectorAuditPanel {
-  auditId: number;
-  remainingMs: number;
-  teamTallies: Record<TeamId, ProjectorAuditTeamTally>;
-}
-
-export interface ProjectorRunner {
-  team: TeamId;
-  laneIndex: number;
   hearts: number;
-  maxHearts: number;
-  shield: number;
-  dashCharges: number;
-  alive: boolean;
-  distrusted: boolean;
-  state: RunnerAnimState;
   distance: number;
-  lastAction: ActionType;
+  survivedBeats: number;
 }
+
+export interface TeamPackSummary {
+  team: TeamId;
+  aliveCount: number;
+  totalCount: number;
+  ghostCount: number;
+  topDistance: number;
+  revivedOnce: boolean;
+}
+
+/**
+ * Compact per-player tuple sent to /projector so 100 individual character models
+ * and floating usernames stay well inside the 8 KB frame budget:
+ * [id, displayName, teamIdx, hearts, alive(0|1), stateIdx, laneSlot(-1..1), distDelta, actionIdx]
+ */
+export type PackRunnerTuple = [
+  string,
+  string,
+  number,
+  number,
+  0 | 1,
+  number,
+  number,
+  number,
+  number,
+];
 
 export interface ProjectorObstacle {
   id: string;
@@ -124,16 +94,4 @@ export interface ProjectorGhostHazard {
   hazard: HazardKind;
   telegraphRemainingMs: number;
   isCombo: boolean;
-}
-
-export interface HostPlayerSummary {
-  playerId: string;
-  displayName: string;
-  team: TeamId;
-  connected: boolean;
-  isBot: boolean;
-  score: number;
-  role: RoleKind;
-  wasGlitched: boolean;
-  windowKind: WindowKind;
 }

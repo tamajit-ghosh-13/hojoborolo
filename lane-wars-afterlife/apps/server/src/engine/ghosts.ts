@@ -2,8 +2,6 @@ import {
   COMBO_BONUS_POINTS,
   COMBO_MIN_GHOSTS,
   COMBO_WINDOW_MS,
-  FREE_GHOST_BONUS,
-  FREE_GHOST_BONUS_DURATION_S,
   GHOST_MULTIPLIER,
   HAUNT_COOLDOWNS_MS,
   HAUNT_COSTS,
@@ -19,10 +17,16 @@ import {
   type ActionType,
   type BaseHazardKind,
   type HazardKind,
-  type ObstacleKind,
   type TeamId,
 } from '@lane-wars/shared';
-import { appendEvents, type GameEvent, type PlayerState, type RoomState, type TeamRunnerState } from './phases.js';
+import {
+  appendEvents,
+  type GameEvent,
+  type PlayerState,
+  type RevivedNotice,
+  type RoomState,
+  type TeamLegionState,
+} from './phases.js';
 
 export interface PendingGhostHazard {
   id: string;
@@ -40,34 +44,11 @@ export interface PlaceHauntResult {
   state: RoomState;
   placedHazard?: PendingGhostHazard;
   comboTriggered?: { lane: TeamId; contributors: number; bonusPoints: number };
-  revivedTeam?: TeamId;
+  revived?: RevivedNotice;
 }
 
-export interface GhostHazardResolution {
-  damageDealt: number;
-  slowdownApplied: boolean;
-  revivedTeams: TeamId[];
-  events: GameEvent[];
-}
-
-export function isPlayerGhost(player: PlayerState, state: RoomState): boolean {
-  return player.isFreeGhost || !state.runners[player.team].alive;
-}
-
-export function getGhostScoreMultiplier(player: PlayerState, state: RoomState): number {
-  if (player.isFreeGhost) {
-    if (
-      player.ejectedAtMs !== null &&
-      state.elapsedMs - player.ejectedAtMs <= FREE_GHOST_BONUS_DURATION_S * 1000
-    ) {
-      return FREE_GHOST_BONUS;
-    }
-    return 1;
-  }
-  if (!state.runners[player.team].alive) {
-    return GHOST_MULTIPLIER;
-  }
-  return 1;
+export function isPlayerGhost(player: PlayerState): boolean {
+  return !player.alive;
 }
 
 export function getSafeActionForGhostHazard(hazard: HazardKind): ActionType {
@@ -89,33 +70,20 @@ export function getSafeActionForGhostHazard(hazard: HazardKind): ActionType {
   }
 }
 
-export function hazardToWindowObstacle(hazard: HazardKind): ObstacleKind {
-  switch (hazard) {
-    case 'pothole':
-    case 'banana':
-    case 'tram':
-    case 'tram_rush':
-      return 'barrier_jump';
-    case 'dhaka':
-    case 'jhumka':
-      return 'overhead_slide';
-    case 'fake_coin':
-      return 'coin_line';
-    default: {
-      const _exhaustive: never = hazard;
-      return _exhaustive;
-    }
-  }
+export function isLethalGhostHazard(hazard: HazardKind): boolean {
+  return hazard === 'tram' || hazard === 'tram_rush';
 }
 
-function isLethalHazard(hazard: HazardKind): boolean {
-  return hazard === 'tram' || hazard === 'tram_rush';
+export function isLaneAlive(players: ReadonlyMap<string, PlayerState>, team: TeamId): boolean {
+  for (const p of players.values()) {
+    if (p.team === team && p.alive) return true;
+  }
+  return false;
 }
 
 function awardGhostPoints(
   players: Map<string, PlayerState>,
-  runners: Record<TeamId, TeamRunnerState>,
-  state: RoomState,
+  teams: Record<TeamId, TeamLegionState>,
   playerId: string,
   rawDelta: number,
 ): void {
@@ -129,52 +97,70 @@ function awardGhostPoints(
     return;
   }
 
-  const mult = getGhostScoreMultiplier(player, state);
-  const earned = Math.round(rawDelta * mult);
+  const earned = Math.round(rawDelta * GHOST_MULTIPLIER);
   player.hauntPoints += earned;
   player.score += earned;
   player.lastScoreDelta += earned;
-
-  if (!player.isFreeGhost && !runners[player.team].alive) {
-    runners[player.team].legionHauntPoints += earned;
-  }
-}
-
-export function tryTriggerLegionRevivals(
-  runners: Record<TeamId, TeamRunnerState>,
-  players: Map<string, PlayerState>,
-  elapsedMs: number,
-  beat: number,
-): { revivedTeams: TeamId[]; events: GameEvent[] } {
-  const revivedTeams: TeamId[] = [];
-  const events: GameEvent[] = [];
-
-  for (const team of TEAM_ORDER) {
-    const runner = runners[team];
-    if (!runner.alive && !runner.revivedOnce && runner.legionHauntPoints >= REVIVAL_COST) {
-      runner.legionHauntPoints -= REVIVAL_COST;
-      runner.alive = true;
-      runner.hearts = 1;
-      runner.revivedOnce = true;
-      runner.state = 'run';
-      revivedTeams.push(team);
-      events.push({ t: 'revival', beat, team, hearts: 1 });
-      // Reset any non-ejected team ghost's temporary state cleanly; they resume runner voting.
-      for (const p of players.values()) {
-        if (p.team === team && !p.isFreeGhost) {
-          p.currentVote = null;
-          p.currentDouble = false;
-        }
-      }
-    }
-  }
-
-  void elapsedMs;
-  return { revivedTeams, events };
+  teams[player.team].legionHauntPoints += earned;
 }
 
 /**
- * Places a Ghost hazard onto a living lane with 0.8 s telegraph.
+ * When a team's pooled Ghost Legion points hit REVIVAL_COST, revives the earliest
+ * fallen teammate on that lane with 1 heart (once per team).
+ */
+export function tryTriggerLegionRevivals(
+  teams: Record<TeamId, TeamLegionState>,
+  players: Map<string, PlayerState>,
+  beat: number,
+): { revivals: RevivedNotice[]; events: GameEvent[] } {
+  const revivals: RevivedNotice[] = [];
+  const events: GameEvent[] = [];
+
+  for (const team of TEAM_ORDER) {
+    const legion = teams[team];
+    if (legion.revivedOnce || legion.legionHauntPoints < REVIVAL_COST) continue;
+
+    let candidate: PlayerState | null = null;
+    for (const p of players.values()) {
+      if (p.team !== team || p.alive) continue;
+      if (
+        !candidate ||
+        (p.diedAtBeat ?? Number.MAX_SAFE_INTEGER) < (candidate.diedAtBeat ?? Number.MAX_SAFE_INTEGER)
+      ) {
+        candidate = p;
+      }
+    }
+
+    if (!candidate) continue;
+
+    legion.legionHauntPoints -= REVIVAL_COST;
+    legion.revivedOnce = true;
+    const revived: PlayerState = {
+      ...candidate,
+      alive: true,
+      hearts: 1,
+      animState: 'run',
+      currentAction: null,
+      currentActionBeat: -1,
+    };
+    players.set(revived.id, revived);
+
+    revivals.push({ team, playerId: revived.id, playerName: revived.displayName });
+    events.push({
+      t: 'revival',
+      beat,
+      team,
+      playerId: revived.id,
+      playerName: revived.displayName,
+      hearts: 1,
+    });
+  }
+
+  return { revivals, events };
+}
+
+/**
+ * Places a Ghost hazard onto a lane with living runners using a 0.8 s fair telegraph.
  * Detects 5+ ghost combos within COMBO_WINDOW_MS and merges them into Tram Rush.
  */
 export function placeGhostHazard(
@@ -189,12 +175,12 @@ export function placeGhostHazard(
   }
 
   const player = state.players.get(playerId);
-  if (!player || !isPlayerGhost(player, state)) {
-    return { ok: false, reason: 'Only Ghosts can haunt.', state };
+  if (!player || !isPlayerGhost(player)) {
+    return { ok: false, reason: 'Only fallen Ghosts can haunt.', state };
   }
 
-  if (!state.runners[lane].alive) {
-    return { ok: false, reason: 'Cannot haunt a dead lane.', state };
+  if (!isLaneAlive(state.players, lane)) {
+    return { ok: false, reason: 'No living runners left in that lane.', state };
   }
 
   const cost = HAUNT_COSTS[hazard];
@@ -202,26 +188,27 @@ export function placeGhostHazard(
     return { ok: false, reason: 'Not enough Spook Energy.', state };
   }
 
-  const readyAt = player.hazardCooldownsUntil[hazard];
-  if (state.elapsedMs < readyAt) {
+  if (state.elapsedMs < player.hazardCooldownsUntil[hazard]) {
     return { ok: false, reason: 'Hazard is on cooldown.', state };
   }
 
   const nextPlayers = new Map(state.players);
-  const nextRunners: Record<TeamId, TeamRunnerState> = {
-    red: { ...state.runners.red },
-    blue: { ...state.runners.blue },
-    green: { ...state.runners.green },
+  const nextTeams: Record<TeamId, TeamLegionState> = {
+    red: { ...state.teams.red },
+    blue: { ...state.teams.blue },
+    green: { ...state.teams.green },
   };
 
-  const actor = {
+  const actor: PlayerState = {
     ...player,
-    hazardCooldownsUntil: { ...player.hazardCooldownsUntil },
+    spookEnergy: Math.max(0, player.spookEnergy - cost),
+    hauntsPlaced: player.hauntsPlaced + 1,
+    hazardCooldownsUntil: {
+      ...player.hazardCooldownsUntil,
+      [hazard]: state.elapsedMs + HAUNT_COOLDOWNS_MS[hazard],
+    },
   };
   nextPlayers.set(playerId, actor);
-  actor.spookEnergy = Math.max(0, actor.spookEnergy - cost);
-  actor.hazardCooldownsUntil[hazard] = state.elapsedMs + HAUNT_COOLDOWNS_MS[hazard];
-  actor.hauntsPlaced += 1;
 
   const newHazard: PendingGhostHazard = {
     id: `h-${state.nextHazardId}`,
@@ -244,7 +231,7 @@ export function placeGhostHazard(
 
   let nextHazards: PendingGhostHazard[];
   let comboTriggered: PlaceHauntResult['comboTriggered'];
-  let placedHazard: PendingGhostHazard = newHazard;
+  let placedHazard = newHazard;
   let nextOverlay = state.overlay;
   const newEvents: GameEvent[] = [];
 
@@ -260,16 +247,13 @@ export function placeGhostHazard(
       isCombo: true,
       contributors,
     };
-    nextHazards = [
-      ...state.ghostHazards.filter((h) => !mergedIds.has(h.id)),
-      tramRush,
-    ];
+    nextHazards = [...state.ghostHazards.filter((h) => !mergedIds.has(h.id)), tramRush];
     placedHazard = tramRush;
 
     for (const cId of contributors) {
       const prev = nextPlayers.get(cId);
       if (prev && prev !== actor) nextPlayers.set(cId, { ...prev });
-      awardGhostPoints(nextPlayers, nextRunners, state, cId, COMBO_BONUS_POINTS);
+      awardGhostPoints(nextPlayers, nextTeams, cId, COMBO_BONUS_POINTS);
     }
 
     comboTriggered = {
@@ -288,28 +272,28 @@ export function placeGhostHazard(
     nextHazards = [...state.ghostHazards, newHazard];
   }
 
-  const revivalCheck = tryTriggerLegionRevivals(nextRunners, nextPlayers, state.elapsedMs, state.beat);
-  if (revivalCheck.revivedTeams.length > 0) {
-    const rTeam = revivalCheck.revivedTeams[0]!;
+  const revCheck = tryTriggerLegionRevivals(nextTeams, nextPlayers, state.beat);
+  if (revCheck.revivals.length > 0) {
+    const first = revCheck.revivals[0]!;
     nextOverlay = {
       kind: 'revival',
-      text: `${rTeam.toUpperCase()} LEGION REVIVED!`,
-      team: rTeam,
+      text: `${first.playerName.toUpperCase()} REVIVED!`,
+      team: first.team,
       expiresAtMs: state.elapsedMs + 2400,
     };
-    newEvents.push(...revivalCheck.events);
+    newEvents.push(...revCheck.events);
   }
 
   return {
     ok: true,
     placedHazard,
     comboTriggered,
-    revivedTeam: revivalCheck.revivedTeams[0],
+    revived: revCheck.revivals[0],
     state: {
       ...state,
       nextHazardId: state.nextHazardId + 1,
       players: nextPlayers,
-      runners: nextRunners,
+      teams: nextTeams,
       ghostHazards: nextHazards,
       overlay: nextOverlay,
       eventLog: appendEvents(state.eventLog, newEvents),
@@ -318,7 +302,7 @@ export function placeGhostHazard(
 }
 
 /**
- * Regenerates Spook Energy for all active Ghosts on each simulation tick.
+ * Regenerates Spook Energy for all fallen Ghost players on each simulation tick.
  */
 export function regenSpookEnergy(state: RoomState, deltaMs: number): RoomState {
   const rate =
@@ -327,10 +311,8 @@ export function regenSpookEnergy(state: RoomState, deltaMs: number): RoomState {
 
   let nextPlayers: Map<string, PlayerState> | null = null;
   for (const [id, p] of state.players) {
-    if (isPlayerGhost(p, state) && p.spookEnergy < SPOOK_MAX) {
-      if (!nextPlayers) {
-        nextPlayers = new Map(state.players);
-      }
+    if (!p.alive && p.spookEnergy < SPOOK_MAX) {
+      if (!nextPlayers) nextPlayers = new Map(state.players);
       nextPlayers.set(id, { ...p, spookEnergy: Math.min(SPOOK_MAX, p.spookEnergy + rate) });
     }
   }
@@ -339,92 +321,47 @@ export function regenSpookEnergy(state: RoomState, deltaMs: number): RoomState {
 }
 
 /**
- * Resolves telegraphed Ghost hazards whose telegraph window elapsed on the beat.
- * Enforces `maxDamageThisBeat` so road + multi-tram collisions cannot double-kill in one beat.
+ * Splits pending Ghost hazards into live hazards for a lane at the beat boundary.
  */
-export function resolveLiveGhostHazards(
-  state: RoomState,
-  team: TeamId,
-  teamAction: ActionType,
-  dashAvailableBeforeBeat: boolean,
-  nextPlayers: Map<string, PlayerState>,
-  nextRunners: Record<TeamId, TeamRunnerState>,
-  maxDamageThisBeat = 1,
-): { remainingHazards: PendingGhostHazard[]; resolution: GhostHazardResolution } {
-  const runner = nextRunners[team];
+export function partitionDueHazards(
+  hazards: readonly PendingGhostHazard[],
+  lane: TeamId,
+  elapsedMs: number,
+): { due: PendingGhostHazard[]; keep: PendingGhostHazard[] } {
   const due: PendingGhostHazard[] = [];
   const keep: PendingGhostHazard[] = [];
+  for (const h of hazards) {
+    if (h.lane === lane && h.liveAtMs <= elapsedMs) due.push(h);
+    else keep.push(h);
+  }
+  return { due, keep };
+}
 
-  for (const h of state.ghostHazards) {
-    if (h.lane === team && h.liveAtMs <= state.elapsedMs) {
-      due.push(h);
-    } else {
-      keep.push(h);
+/**
+ * Awards Ghost points after evaluating a due hazard against all living runners in a lane.
+ */
+export function settleHazardScore(
+  hazard: PendingGhostHazard,
+  hitCount: number,
+  slowCount: number,
+  nextPlayers: Map<string, PlayerState>,
+  nextTeams: Record<TeamId, TeamLegionState>,
+): void {
+  if (hitCount > 0) {
+    const pts = HAUNT_DAMAGE_POINTS + Math.min(40, (hitCount - 1) * 8);
+    for (const cId of hazard.contributors) {
+      awardGhostPoints(nextPlayers, nextTeams, cId, pts);
+    }
+  } else if (slowCount > 0) {
+    const pts = HAUNT_SLOWDOWN_POINTS + Math.min(25, (slowCount - 1) * 4);
+    for (const cId of hazard.contributors) {
+      awardGhostPoints(nextPlayers, nextTeams, cId, pts);
+    }
+  } else {
+    for (const cId of hazard.contributors) {
+      awardGhostPoints(nextPlayers, nextTeams, cId, -HAUNT_WASTE_PENALTY);
     }
   }
-
-  let damageDealt = 0;
-  let slowdownApplied = false;
-  const events: GameEvent[] = [];
-
-  for (const hazard of due) {
-    if (!runner.alive) {
-      for (const cId of hazard.contributors) {
-        awardGhostPoints(nextPlayers, nextRunners, state, cId, -HAUNT_WASTE_PENALTY);
-      }
-      continue;
-    }
-
-    const safeAction = getSafeActionForGhostHazard(hazard.hazard);
-    const countered =
-      teamAction === safeAction || (teamAction === 'dash' && dashAvailableBeforeBeat);
-
-    if (countered) {
-      for (const cId of hazard.contributors) {
-        awardGhostPoints(nextPlayers, nextRunners, state, cId, -HAUNT_WASTE_PENALTY);
-      }
-      continue;
-    }
-
-    if (isLethalHazard(hazard.hazard)) {
-      if (runner.shield > 0) {
-        runner.shield -= 1;
-      } else if (damageDealt < maxDamageThisBeat) {
-        runner.hearts = Math.max(0, runner.hearts - 1);
-        damageDealt += 1;
-        if (runner.hearts === 0) {
-          runner.alive = false;
-          runner.diedAtBeat = state.beat;
-          runner.state = 'dead';
-          events.push({ t: 'death', beat: state.beat, team, heartsLeft: 0 });
-        } else {
-          runner.state = 'stagger';
-        }
-      }
-      for (const cId of hazard.contributors) {
-        awardGhostPoints(nextPlayers, nextRunners, state, cId, HAUNT_DAMAGE_POINTS);
-      }
-    } else {
-      slowdownApplied = true;
-      runner.distance = Math.max(0, runner.distance - 6);
-      for (const cId of hazard.contributors) {
-        awardGhostPoints(nextPlayers, nextRunners, state, cId, HAUNT_SLOWDOWN_POINTS);
-      }
-    }
-  }
-
-  const revivalCheck = tryTriggerLegionRevivals(nextRunners, nextPlayers, state.elapsedMs, state.beat);
-  events.push(...revivalCheck.events);
-
-  return {
-    remainingHazards: keep,
-    resolution: {
-      damageDealt,
-      slowdownApplied,
-      revivedTeams: revivalCheck.revivedTeams,
-      events,
-    },
-  };
 }
 
 export function getComboHintLane(state: RoomState): TeamId | null {
@@ -433,7 +370,7 @@ export function getComboHintLane(state: RoomState): TeamId | null {
   let bestCount = 1;
 
   for (const lane of TEAM_ORDER) {
-    if (!state.runners[lane].alive) continue;
+    if (!isLaneAlive(state.players, lane)) continue;
     const contributors = new Set<string>();
     for (const h of state.ghostHazards) {
       if (h.lane === lane && !h.isCombo && h.placedAtMs >= windowStart) {

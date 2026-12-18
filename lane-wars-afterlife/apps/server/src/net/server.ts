@@ -12,22 +12,19 @@ import {
   MAX_PLAYERS,
   PROJECTOR_INTERVAL_MS,
   SNAPSHOT_SAVE_S,
+  TEAM_ORDER,
   TICK_MS,
   deduplicateNickname,
   sanitizeNickname,
   type EndMessage,
+  type TeamId,
 } from '@lane-wars/shared';
 import { WebSocket, WebSocketServer } from 'ws';
-import {
-  getAuditCandidatesForTeam,
-  openAudit,
-  recordAuditVote,
-  type AuditTeamOutcome,
-} from '../engine/audit.js';
-import { recordVote } from '../engine/beat.js';
+import { recordPlayerAction } from '../engine/beat.js';
 import { isPlayerGhost, placeGhostHazard } from '../engine/ghosts.js';
 import {
   addPlayerToRoom,
+  computeTeamSummaries,
   createRoomState,
   endMatch,
   generateRoomCode,
@@ -56,7 +53,6 @@ const MAX_HOST_WS_PAYLOAD_BYTES = 8192;
 const MAX_PROJECTOR_WS_PAYLOAD_BYTES = 1024;
 const MAX_WS_BUFFERED_BYTES = 65_536;
 const UNJOINED_SOCKET_TIMEOUT_MS = 10_000;
-const AUDIT_PROJECTOR_THROTTLE_MS = 150;
 const TICK_WINDOW_SAMPLES = 200;
 
 function isLoopbackAddress(remoteAddress: string | undefined): boolean {
@@ -108,9 +104,10 @@ function serveStaticDir(
     res.writeHead(403).end('Forbidden');
     return;
   }
-  const targetFile = fs.existsSync(resolved) && fs.statSync(resolved).isFile()
-    ? resolved
-    : path.join(dirPath, 'index.html');
+  const targetFile =
+    fs.existsSync(resolved) && fs.statSync(resolved).isFile()
+      ? resolved
+      : path.join(dirPath, 'index.html');
 
   if (!fs.existsSync(targetFile)) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
@@ -133,7 +130,7 @@ export interface GameServerOptions {
   hostKey?: string;
   useLan?: boolean;
   resumePath?: string;
-  spawnBotSwarm?: (count: number, port: number, roomCode: string) => void;
+  spawnBotSwarm?: (count: number, port: number, roomCode: string, preferredTeam?: TeamId) => void;
 }
 
 export interface RunningGameServer {
@@ -172,7 +169,6 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   let invalidMessages = 0;
   let lastProjectorBytes = 0;
   let maxProjectorBytes = 0;
-  let lastAuditProjectorPushMs = 0;
 
   const wssPlay = new WebSocketServer({
     noServer: true,
@@ -199,7 +195,14 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
 
     if (pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, phase: room.phase, players: room.players.size, roomCode: room.roomCode }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          phase: room.phase,
+          players: room.players.size,
+          roomCode: room.roomCode,
+        }),
+      );
       return;
     }
 
@@ -212,7 +215,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       }
       let ghosts = 0;
       for (const p of room.players.values()) {
-        if (isPlayerGhost(p, room)) ghosts += 1;
+        if (isPlayerGhost(p)) ghosts += 1;
       }
       const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -298,14 +301,14 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     }
   }
 
-  function broadcastAllPhonesSnapshot(includeAuditCandidates = false): void {
+  function broadcastAllPhonesSnapshot(): void {
     const now = Date.now();
     const shared = buildSharedTickCache(room);
     for (const [playerId, ws] of playerSockets) {
-      const snap = serializePhone(room, playerId, now, shared, includeAuditCandidates);
-      if (snap) sendJson(ws, snap, !includeAuditCandidates);
+      const snap = serializePhone(room, playerId, now, shared);
+      if (snap) sendJson(ws, snap, true);
       const ghost = serializeGhostState(room, playerId);
-      if (ghost) sendJson(ws, ghost, !includeAuditCandidates);
+      if (ghost) sendJson(ws, ghost, true);
     }
   }
 
@@ -314,45 +317,6 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     const raw = JSON.stringify(payload);
     for (const ws of projectorClients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(raw);
-    }
-  }
-
-  function broadcastAuditOpen(): void {
-    const audit = room.activeAudit;
-    if (!audit) return;
-    const now = Date.now();
-    const endsAt = now + Math.max(0, audit.endsAtMs - room.elapsedMs);
-    for (const [playerId, ws] of playerSockets) {
-      const player = room.players.get(playerId);
-      if (!player || player.isFreeGhost || !room.runners[player.team].alive) continue;
-      sendJson(ws, {
-        t: 'audit_open',
-        auditId: audit.auditId,
-        endsAt,
-        serverTime: now,
-        candidates: getAuditCandidatesForTeam(room.players, player.team, player.id),
-      });
-    }
-  }
-
-  function broadcastAuditResults(outcomes: readonly AuditTeamOutcome[]): void {
-    if (outcomes.length === 0) return;
-    const byTeam = new Map(outcomes.map((o) => [o.team, o]));
-    for (const [playerId, ws] of playerSockets) {
-      const player = room.players.get(playerId);
-      if (!player) continue;
-      const outcome = byTeam.get(player.team);
-      if (!outcome) continue;
-      sendJson(ws, {
-        t: 'audit_result',
-        auditId: outcome.auditId,
-        team: outcome.team,
-        ejectedId: outcome.ejectedId,
-        ejectedName: outcome.ejectedName,
-        wasDefector: outcome.wasDefector,
-        shieldGranted: outcome.shieldGranted,
-        distrusted: outcome.distrusted,
-      });
     }
   }
 
@@ -370,10 +334,11 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       const endMsg: EndMessage = {
         t: 'end',
         score: player.score,
-        role: player.role,
-        wasGlitched: player.wasGlitched,
         rank: rankMap.get(playerId) ?? totalPlayers,
         totalPlayers: Math.max(1, totalPlayers),
+        alive: player.alive,
+        distance: Number(player.distance.toFixed(1)),
+        survivedBeats: player.survivedBeats,
         winningTeam: reveal.winningTeam,
         awards: reveal.awards,
         leaderboard: reveal.leaderboard.slice(0, 15),
@@ -384,7 +349,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     const revealRaw = JSON.stringify({
       t: 'reveal',
       winningTeam: reveal.winningTeam,
-      defectors: reveal.defectors,
+      lastSurvivor: reveal.lastSurvivor,
       awards: reveal.awards,
       leaderboard: reveal.leaderboard.slice(0, 10),
     });
@@ -466,16 +431,17 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
                 sendJson(ws, {
                   t: 'end',
                   score: existing.score,
-                  role: existing.role,
-                  wasGlitched: existing.wasGlitched,
                   rank: rank > 0 ? rank : room.players.size,
                   totalPlayers: Math.max(1, room.players.size),
+                  alive: existing.alive,
+                  distance: Number(existing.distance.toFixed(1)),
+                  survivedBeats: existing.survivedBeats,
                   winningTeam: room.revealCache.winningTeam,
                   awards: room.revealCache.awards,
                   leaderboard: room.revealCache.leaderboard.slice(0, 15),
                 });
               } else {
-                const snap = serializePhone(room, existing.id, now, undefined, true);
+                const snap = serializePhone(room, existing.id, now);
                 if (snap) sendJson(ws, snap);
                 const ghost = serializeGhostState(room, existing.id);
                 if (ghost) sendJson(ws, ghost);
@@ -504,13 +470,15 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           const displayName = deduplicateNickname(nickRes.displayName, usedNames);
           const playerId = randomBytes(4).toString('hex');
           const token = auth.sign(playerId, room.roomCode);
+          const isLocal = isLoopbackAddress(remoteIp);
 
           const added = addPlayerToRoom(room, {
             id: playerId,
             displayName,
             token,
-            isBot: Boolean(msg.isBot) && isLoopbackAddress(remoteIp),
+            isBot: Boolean(msg.isBot) && isLocal,
             nowMs: now,
+            preferredTeam: isLocal && msg.isBot ? msg.preferredTeam : undefined,
           });
           room = added.state;
           meta.playerId = playerId;
@@ -524,33 +492,20 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             displayName: added.player.displayName,
             roomCode: room.roomCode,
           });
-          const snap = serializePhone(room, playerId, now, undefined, true);
+          const snap = serializePhone(room, playerId, now);
           if (snap) sendJson(ws, snap);
           broadcastHost();
+          broadcastProjector();
           return;
         }
 
-        case 'vote': {
+        case 'action': {
           if (!meta.playerId) return;
           const p = room.players.get(meta.playerId);
           if (p) p.lastSeenAt = now;
-          room = recordVote(room, meta.playerId, msg.beat, msg.action, Boolean(msg.double));
+          room = recordPlayerAction(room, meta.playerId, msg.beat, msg.action);
           const snap = serializePhone(room, meta.playerId, now);
           if (snap) sendJson(ws, snap);
-          return;
-        }
-
-        case 'audit_vote': {
-          if (!meta.playerId) return;
-          const p = room.players.get(meta.playerId);
-          if (p) p.lastSeenAt = now;
-          room = recordAuditVote(room, meta.playerId, msg.auditId, msg.targetId);
-          const snap = serializePhone(room, meta.playerId, now);
-          if (snap) sendJson(ws, snap);
-          if (now - lastAuditProjectorPushMs >= AUDIT_PROJECTOR_THROTTLE_MS) {
-            lastAuditProjectorPushMs = now;
-            broadcastProjector();
-          }
           return;
         }
 
@@ -599,7 +554,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
               });
               for (const [pId, sock] of playerSockets) {
                 const pl = room.players.get(pId);
-                if (pl && isPlayerGhost(pl, room)) {
+                if (pl && isPlayerGhost(pl)) {
                   sendJson(sock, {
                     t: 'combo',
                     lane: res.comboTriggered.lane,
@@ -609,10 +564,20 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
                 }
               }
             }
-            if (res.revivedTeam) {
-              broadcastToProjector({ t: 'revival', team: res.revivedTeam, hearts: 1 });
+            if (res.revived) {
+              broadcastToProjector({
+                t: 'revival',
+                team: res.revived.team,
+                playerName: res.revived.playerName,
+                hearts: 1,
+              });
               for (const sock of playerSockets.values()) {
-                sendJson(sock, { t: 'revival', team: res.revivedTeam, hearts: 1 });
+                sendJson(sock, {
+                  t: 'revival',
+                  team: res.revived.team,
+                  playerName: res.revived.playerName,
+                  hearts: 1,
+                });
               }
               broadcastAllPhonesSnapshot();
             }
@@ -631,11 +596,6 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           }
           sendJson(ws, { t: 'pong', ts: msg.ts, serverTime: now });
           return;
-        }
-
-        default: {
-          const _exhaustive: never = msg;
-          return _exhaustive;
         }
       }
     });
@@ -659,7 +619,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       sendJson(ws, {
         t: 'reveal',
         winningTeam: room.revealCache.winningTeam,
-        defectors: room.revealCache.defectors,
+        lastSurvivor: room.revealCache.lastSurvivor,
         awards: room.revealCache.awards,
         leaderboard: room.revealCache.leaderboard.slice(0, 10),
       });
@@ -686,7 +646,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
 
       switch (cmd.cmd) {
         case 'start':
-          room = startMatch(room, rng);
+          room = startMatch(room);
           broadcastAllPhonesSnapshot();
           broadcastProjector();
           broadcastHost();
@@ -705,18 +665,8 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           return;
         case 'skip_act':
           room = skipCurrentAct(room);
-          if (room.phase === 'epilogue') {
-            broadcastEndAndReveal();
-          } else {
-            broadcastAllPhonesSnapshot();
-          }
-          broadcastProjector();
-          broadcastHost();
-          return;
-        case 'force_audit':
-          room = openAudit(room);
-          broadcastAuditOpen();
-          broadcastAllPhonesSnapshot();
+          if (room.phase === 'epilogue') broadcastEndAndReveal();
+          else broadcastAllPhonesSnapshot();
           broadcastProjector();
           broadcastHost();
           return;
@@ -736,10 +686,29 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           return;
         }
         case 'add_bots': {
-          const remainingCapacity = Math.max(0, MAX_PLAYERS - room.players.size);
-          const spawnCount = Math.min(cmd.count ?? 10, remainingCapacity);
-          if (options.spawnBotSwarm && spawnCount > 0) {
-            options.spawnBotSwarm(spawnCount, actualPort, room.roomCode);
+          const remaining = Math.max(0, MAX_PLAYERS - room.players.size);
+          const count = Math.min(cmd.count ?? 10, remaining);
+          if (options.spawnBotSwarm && count > 0) {
+            options.spawnBotSwarm(count, actualPort, room.roomCode);
+          }
+          return;
+        }
+        case 'balance_lanes': {
+          if (!options.spawnBotSwarm) return;
+          const summaries = computeTeamSummaries(room.players, room.teams);
+          const maxCount = Math.max(
+            summaries.red.totalCount,
+            summaries.blue.totalCount,
+            summaries.green.totalCount,
+          );
+          if (maxCount === 0) return;
+          let budget = Math.max(0, MAX_PLAYERS - room.players.size);
+          for (const team of TEAM_ORDER) {
+            const need = Math.min(budget, maxCount - summaries[team].totalCount);
+            if (need > 0) {
+              options.spawnBotSwarm(need, actualPort, room.roomCode, team);
+              budget -= need;
+            }
           }
           return;
         }
@@ -753,6 +722,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             }
             room = removePlayerFromRoom(room, cmd.playerId);
             broadcastHost();
+            broadcastProjector();
           }
           return;
         case 'mute':
@@ -817,30 +787,29 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     const deltaMs = Math.min(250, Math.max(0, t0 - lastPerfMs));
     lastPerfMs = t0;
 
-    const tick = stepSimulation(room, deltaMs, rng);
+    const tick = stepSimulation(room, deltaMs);
     room = tick.state;
-
-    if (tick.auditOpened) {
-      broadcastAuditOpen();
-      broadcastAllPhonesSnapshot();
-    }
-
-    if (tick.auditOutcomes.length > 0) {
-      broadcastAuditResults(tick.auditOutcomes);
-      broadcastAllPhonesSnapshot();
-      broadcastHost();
-    }
 
     if (tick.phaseChangedTo && !tick.matchEnded) {
       broadcastAllPhonesSnapshot();
       broadcastHost();
     }
 
-    if (tick.revivedTeams.length > 0) {
-      for (const rTeam of tick.revivedTeams) {
-        broadcastToProjector({ t: 'revival', team: rTeam, hearts: 1 });
+    if (tick.revivals.length > 0) {
+      for (const rev of tick.revivals) {
+        broadcastToProjector({
+          t: 'revival',
+          team: rev.team,
+          playerName: rev.playerName,
+          hearts: 1,
+        });
         for (const sock of playerSockets.values()) {
-          sendJson(sock, { t: 'revival', team: rTeam, hearts: 1 });
+          sendJson(sock, {
+            t: 'revival',
+            team: rev.team,
+            playerName: rev.playerName,
+            hearts: 1,
+          });
         }
       }
     }
@@ -856,7 +825,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             safeAction: outcome.safeAction,
             damage: outcome.damage,
             scoreDelta: outcome.scoreDelta,
-            chaos: outcome.chaos || undefined,
+            alive: outcome.alive,
           });
         }
       }
@@ -874,8 +843,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       broadcastProjector();
     }
 
-    const elapsedTick = performance.now() - t0;
-    recordTickDuration(elapsedTick);
+    recordTickDuration(performance.now() - t0);
   }, TICK_MS);
 
   const heartbeatTimer = setInterval(() => {

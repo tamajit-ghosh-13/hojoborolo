@@ -1,20 +1,18 @@
 import {
-  DISTRUST_VOTE_DELAY_MS,
   HAUNT_COSTS,
   TEAM_META,
   type ActionType,
-  type AuditCandidate,
   type BaseHazardKind,
   type EndMessage,
   type GhostStateMessage,
   type ServerPlayMessage,
   type SnapshotMessage,
   type TeamId,
-  type WindowView,
 } from '@lane-wars/shared';
+import { FirstPersonRunnerCanvas } from './runnerCanvas.js';
 import { PlaySocketClient } from './wsClient.js';
 
-const STORAGE_KEY = 'lane_wars_session_v1';
+const STORAGE_KEY = 'lane_wars_pack_session_v2';
 
 interface StoredSession {
   token: string;
@@ -32,7 +30,6 @@ const views = {
   join: el<HTMLElement>('view-join'),
   lobby: el<HTMLElement>('view-lobby'),
   runner: el<HTMLElement>('view-runner'),
-  audit: el<HTMLElement>('view-audit'),
   ghost: el<HTMLElement>('view-ghost'),
   result: el<HTMLElement>('view-result'),
 };
@@ -49,28 +46,12 @@ const lobbyCount = el<HTMLElement>('lobby-count');
 const runnerTeamBadge = el<HTMLElement>('runner-team-badge');
 const runnerHearts = el<HTMLElement>('runner-hearts');
 const runnerScore = el<HTMLElement>('runner-score');
-const defectorPill = el<HTMLElement>('defector-pill');
-const distrustPill = el<HTMLElement>('distrust-pill');
-const ghostPill = el<HTMLElement>('ghost-pill');
-const shieldPill = el<HTMLElement>('shield-pill');
-const windowTitle = el<HTMLElement>('window-title');
-const beatTimer = el<HTMLElement>('beat-timer');
-const windowBody = el<HTMLElement>('window-body');
+const runnerAlivePill = el<HTMLElement>('runner-alive-pill');
 const dashLabel = el<HTMLElement>('dash-label');
-const btnDouble = el<HTMLButtonElement>('btn-double');
-const doubleLabel = el<HTMLElement>('double-label');
-const auditTeamBadge = el<HTMLElement>('audit-team-badge');
-const auditCountdown = el<HTMLElement>('audit-countdown');
-const auditCandidatesEl = el<HTMLElement>('audit-candidates');
-const btnAuditSkip = el<HTMLButtonElement>('btn-audit-skip');
-const resultScore = el<HTMLElement>('result-score');
-const resultRank = el<HTMLElement>('result-rank');
-const resultRole = el<HTMLElement>('result-role');
-const resultAwards = el<HTMLElement>('result-awards');
-const btnNewMatch = el<HTMLButtonElement>('btn-new-match');
+const runnerStage = el<HTMLElement>('runner-stage');
+const runnerCanvasEl = el<HTMLCanvasElement>('runner-canvas');
 const actionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.act-btn'));
 const ghostTeamBadge = el<HTMLElement>('ghost-team-badge');
-const ghostModePill = el<HTMLElement>('ghost-mode-pill');
 const ghostScore = el<HTMLElement>('ghost-score');
 const ghostEnergyLabel = el<HTMLElement>('ghost-energy-label');
 const ghostEnergyFill = el<HTMLElement>('ghost-energy-fill');
@@ -79,21 +60,23 @@ const ghostReviveLabel = el<HTMLElement>('ghost-revive-label');
 const ghostComboHint = el<HTMLElement>('ghost-combo-hint');
 const laneButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lane-btn'));
 const hazardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.haz-btn'));
+const resultScore = el<HTMLElement>('result-score');
+const resultRank = el<HTMLElement>('result-rank');
+const resultStats = el<HTMLElement>('result-stats');
+const resultAwards = el<HTMLElement>('result-awards');
+const btnNewMatch = el<HTMLButtonElement>('btn-new-match');
+
+const runnerCanvas = new FirstPersonRunnerCanvas(runnerCanvasEl);
 
 let latestSnap: SnapshotMessage | null = null;
 let latestGhost: GhostStateMessage | null = null;
 let selectedHauntLane: TeamId = 'red';
-let myPlayerId = '';
-let cachedAuditId = -1;
-let cachedCandidates: AuditCandidate[] = [];
-let auditEndsAtLocal = 0;
-let auditClockOffsetMs = 0;
-let wantDouble = false;
 let pressedAction: ActionType | null = null;
-let lastVoteSentAt = 0;
 let toastTimer: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let activeSession: StoredSession | null = readStoredSession();
+let swipeStartX = 0;
+let swipeStartY = 0;
 
 function readStoredSession(): StoredSession | null {
   try {
@@ -118,6 +101,8 @@ function showView(name: keyof typeof views): void {
   for (const [key, node] of Object.entries(views)) {
     node.classList.toggle('hidden', key !== name);
   }
+  if (name === 'runner') runnerCanvas.start();
+  else runnerCanvas.stop();
 }
 
 function showToast(text: string): void {
@@ -153,119 +138,32 @@ function renderTeamBadge(target: HTMLElement, team: TeamId): void {
   target.className = `team-badge team-${team}`;
 }
 
-function formatObstacle(kind: string): string {
-  if (kind === 'barrier_jump') return 'BARRIER → JUMP';
-  if (kind === 'overhead_slide') return 'OVERHEAD → SLIDE';
-  return 'COINS → COLLECT';
-}
-
-function renderWindow(win: WindowView, ownTeam: TeamId): void {
-  windowTitle.textContent = win.kind.toUpperCase();
-  windowBody.replaceChildren();
-
-  switch (win.kind) {
-    case 'eyes': {
-      if (win.upcoming.length === 0) {
-        const p = document.createElement('p');
-        p.className = 'muted';
-        p.textContent = 'Road clear ahead — HOLD or COLLECT';
-        windowBody.appendChild(p);
-        return;
-      }
-      for (const item of win.upcoming) {
-        const row = document.createElement('div');
-        row.className = 'cue-row';
-        const left = document.createElement('span');
-        left.textContent = formatObstacle(item.obstacle);
-        const right = document.createElement('span');
-        right.textContent = `${(item.etaMs / 1000).toFixed(1)}s`;
-        row.append(left, right);
-        windowBody.appendChild(row);
-      }
-      return;
-    }
-    case 'scout': {
-      const grid = document.createElement('div');
-      grid.className = 'scout-grid';
-      for (const team of ['red', 'blue', 'green'] as const) {
-        const col = document.createElement('div');
-        col.className = 'scout-col';
-        const hdr = document.createElement('div');
-        hdr.textContent = team === ownTeam ? `${TEAM_META[team].label} (YOU)` : TEAM_META[team].label;
-        col.appendChild(hdr);
-        for (const step of win.lanes[team].slice(0, 2)) {
-          const mark = document.createElement('div');
-          if (step.hasObstacle) {
-            mark.className = 'scout-dot';
-            mark.title = 'Obstacle silhouette';
-          } else {
-            mark.textContent = '—';
-          }
-          col.appendChild(mark);
-        }
-        grid.appendChild(col);
-      }
-      windowBody.appendChild(grid);
-      return;
-    }
-    case 'oracle': {
-      const box = document.createElement('div');
-      box.className = 'oracle-box';
-      box.textContent = win.next
-        ? `NEXT: ${formatObstacle(win.next.obstacle)} (${(win.next.etaMs / 1000).toFixed(1)}s)`
-        : 'NEXT: CLEAR ROAD';
-      windowBody.appendChild(box);
-      return;
-    }
-    case 'blind': {
-      const box = document.createElement('div');
-      box.className = win.impactCue ? 'blind-box danger' : 'blind-box';
-      box.textContent = win.impactCue ? 'IMPACT IMMINENT! LISTEN TO YOUR TEAM!' : 'BLIND — LISTEN TO SHOUTS';
-      windowBody.appendChild(box);
-      if (win.impactCue) vibrate(60);
-      return;
-    }
+function sendRunnerAction(action: ActionType): void {
+  if (
+    !latestSnap ||
+    (latestSnap.phase !== 'act1' && latestSnap.phase !== 'act2' && latestSnap.phase !== 'act3') ||
+    latestSnap.paused ||
+    !latestSnap.alive
+  ) {
+    return;
   }
-}
-
-function renderAuditView(snap: SnapshotMessage): void {
-  const audit = snap.activeAudit;
-  if (!audit) return;
-
-  showView('audit');
-  renderTeamBadge(auditTeamBadge, snap.team);
-  auditEndsAtLocal = audit.endsAt;
-  auditClockOffsetMs = snap.serverTime - Date.now();
-
-  if (audit.candidates && audit.candidates.length > 0) {
-    cachedAuditId = audit.auditId;
-    cachedCandidates = audit.candidates;
+  if (action === 'dash' && latestSnap.dashCharges <= 0) {
+    showToast('No Dash charges left!');
+    return;
   }
 
-  const secs = Math.max(0, Math.ceil((auditEndsAtLocal - (Date.now() + auditClockOffsetMs)) / 1000));
-  auditCountdown.textContent = `${secs}s`;
-
-  auditCandidatesEl.replaceChildren();
-  const list = audit.auditId === cachedAuditId ? cachedCandidates : (audit.candidates ?? []);
-  for (const cand of list) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `audit-btn${audit.myTargetId === cand.playerId ? ' selected' : ''}`;
-    btn.textContent = cand.displayName;
-    btn.addEventListener('pointerdown', (ev) => {
-      ev.preventDefault();
-      socket.send({ t: 'audit_vote', auditId: audit.auditId, targetId: cand.playerId });
-    });
-    auditCandidatesEl.appendChild(btn);
+  pressedAction = action;
+  runnerCanvas.triggerLocalAction(action);
+  vibrate(action === 'dash' ? 35 : 15);
+  for (const b of actionButtons) {
+    b.classList.toggle('pressed', b.dataset.action === action);
   }
-
-  btnAuditSkip.classList.toggle('selected', audit.myTargetId === 'skip');
+  socket.send({ t: 'action', beat: latestSnap.beat, action });
 }
 
 function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void {
   showView('ghost');
   renderTeamBadge(ghostTeamBadge, snap.team);
-  ghostModePill.textContent = snap.isFreeGhost ? 'FREE GHOST (×2)' : 'GHOST LEGION (×1.5)';
   ghostScore.textContent = `${snap.score} pts`;
   ghostEnergyLabel.textContent = `${ghost.energy} / ${ghost.maxEnergy}`;
   ghostEnergyFill.style.width = `${Math.min(100, Math.round((ghost.energy / ghost.maxEnergy) * 100))}%`;
@@ -313,20 +211,13 @@ function renderSnapshot(snap: SnapshotMessage): void {
     pressedAction = null;
     showView('lobby');
     renderTeamBadge(lobbyTeamBadge, snap.team);
-    lobbyCount.textContent = `${snap.playerCount} players in room — watch the projector`;
+    lobbyCount.textContent = `${snap.playerCount} players in room — look for your name on the projector!`;
     return;
   }
 
-  if (snap.phase === 'epilogue') {
-    return;
-  }
+  if (snap.phase === 'epilogue') return;
 
-  if (snap.activeAudit && snap.alive && !snap.isFreeGhost) {
-    renderAuditView(snap);
-    return;
-  }
-
-  if ((!snap.alive || snap.isFreeGhost) && latestGhost && snap.phase !== 'the_drop') {
+  if (!snap.alive && latestGhost) {
     renderGhostView(snap, latestGhost);
     return;
   }
@@ -335,59 +226,29 @@ function renderSnapshot(snap: SnapshotMessage): void {
   renderTeamBadge(runnerTeamBadge, snap.team);
   runnerHearts.textContent = '♥'.repeat(snap.hearts) + '♡'.repeat(Math.max(0, snap.maxHearts - snap.hearts));
   runnerScore.textContent = `${snap.score} pts`;
-  beatTimer.textContent =
-    snap.phase === 'the_drop'
-      ? 'SABOTAGE!'
-      : snap.paused
-        ? 'PAUSED'
-        : `Beat ${snap.beat}`;
-  dashLabel.textContent = `Dash charges: ${snap.dashCharges}`;
-  defectorPill.classList.toggle('hidden', snap.role !== 'defector');
-  distrustPill.classList.toggle('hidden', snap.distrustRemainingMs <= 0);
-  ghostPill.classList.toggle('hidden', !snap.isFreeGhost);
-  shieldPill.classList.toggle('hidden', snap.shield <= 0);
-  if (snap.shield > 0) shieldPill.textContent = `🛡 ${snap.shield}`;
+  runnerAlivePill.textContent = snap.paused ? 'PAUSED' : `Alive: ${snap.aliveCount}/${snap.playerCount}`;
+  dashLabel.textContent = `Dash: ${snap.dashCharges}`;
 
-  if (snap.phase === 'the_drop') {
-    windowTitle.textContent = 'ALERT';
-    windowBody.replaceChildren();
-    const dropMsg = document.createElement('div');
-    dropMsg.className = 'oracle-box';
-    dropMsg.textContent = 'SABOTAGE DETECTED — AUDITS UNLOCKING!';
-    windowBody.appendChild(dropMsg);
-  } else if (snap.isFreeGhost) {
-    windowTitle.textContent = 'FREE GHOST';
-    windowBody.replaceChildren();
-    const gMsg = document.createElement('p');
-    gMsg.className = 'muted';
-    gMsg.textContent = 'You were ejected! Watch the projector or wait for Ghost powers.';
-    windowBody.appendChild(gMsg);
-  } else if (!snap.alive) {
-    windowTitle.textContent = 'RUNNER DOWN';
-    windowBody.replaceChildren();
-    const dead = document.createElement('p');
-    dead.className = 'muted';
-    dead.textContent = 'Your runner fell! Wait for the reveal.';
-    windowBody.appendChild(dead);
-  } else {
-    renderWindow(snap.window, snap.team);
-  }
+  runnerCanvas.update({
+    team: snap.team,
+    beat: snap.beat,
+    beatProgress: snap.beatProgress,
+    serverTime: snap.serverTime,
+    paused: snap.paused,
+    alive: snap.alive,
+    obstacles: snap.upcomingObstacles,
+    ghostHazards: snap.ghostHazards,
+    optimisticAction: pressedAction ?? snap.myAction ?? 'hold',
+    actionUntilPerf: performance.now() + 650,
+    hitFlashUntilPerf: 0,
+  });
 
-  wantDouble = snap.myDouble;
-  btnDouble.disabled = snap.chips === 0 && !wantDouble;
-  btnDouble.classList.toggle('active', wantDouble);
-  doubleLabel.textContent = `2× Nerve (${snap.chips})`;
-
-  const votingDisabled =
-    !snap.alive || snap.paused || snap.isFreeGhost || snap.phase === 'the_drop';
-  const chosen = snap.myVote ?? pressedAction;
+  const chosen = snap.myAction ?? pressedAction;
   for (const btn of actionButtons) {
     const act = btn.dataset.action as ActionType;
-    btn.disabled = votingDisabled || (act === 'dash' && snap.dashCharges <= 0);
+    btn.disabled = !snap.alive || snap.paused || (act === 'dash' && snap.dashCharges <= 0);
     btn.classList.toggle('selected', chosen === act);
     btn.classList.toggle('pressed', pressedAction === act);
-    const pctEl = btn.querySelector<HTMLElement>(`[data-pct="${act}"]`);
-    if (pctEl) pctEl.textContent = `${snap.teamVotes[act] ?? 0}%`;
   }
 }
 
@@ -395,8 +256,7 @@ function renderEnd(end: EndMessage): void {
   showView('result');
   resultScore.textContent = `${end.score} pts`;
   resultRank.textContent = `Rank #${end.rank} of ${end.totalPlayers}${end.winningTeam ? ` • Best lane: ${TEAM_META[end.winningTeam].label}` : ''}`;
-  const glitchNote = end.wasGlitched ? ' (Your feed was GLITCHED!)' : '';
-  resultRole.textContent = `Your role: ${end.role.toUpperCase()}${glitchNote}`;
+  resultStats.textContent = `${end.alive ? 'SURVIVED!' : `Eliminated after ${end.survivedBeats} beats`} • ${end.distance.toFixed(0)} m`;
 
   resultAwards.replaceChildren();
   for (const award of end.awards) {
@@ -409,67 +269,27 @@ function renderEnd(end: EndMessage): void {
 
 const socket = new PlaySocketClient({
   onStatus: (connected) => {
-    bannerReconnect.classList.toggle('hidden', connected || views.join.classList.contains('hidden') === false);
+    bannerReconnect.classList.toggle('hidden', connected || !views.join.classList.contains('hidden'));
   },
   onMessage: (msg: ServerPlayMessage) => {
     switch (msg.t) {
       case 'welcome': {
         joinError.classList.add('hidden');
-        myPlayerId = msg.playerId;
         lobbyName.textContent = msg.displayName;
-        saveStoredSession({
-          token: msg.token,
-          roomCode: msg.roomCode,
-          nick: msg.displayName,
-        });
+        saveStoredSession({ token: msg.token, roomCode: msg.roomCode, nick: msg.displayName });
         void requestWakeLock();
-        return;
-      }
-      case 'audit_open': {
-        cachedAuditId = msg.auditId;
-        cachedCandidates = msg.candidates;
-        auditEndsAtLocal = msg.endsAt;
-        auditClockOffsetMs = msg.serverTime - Date.now();
-        vibrate([60, 40, 60]);
-        if (latestSnap) {
-          renderSnapshot({
-            ...latestSnap,
-            activeAudit: {
-              auditId: msg.auditId,
-              endsAt: msg.endsAt,
-              myTargetId: null,
-              candidates: msg.candidates,
-            },
-          });
-        }
-        return;
-      }
-      case 'audit_result': {
-        if (msg.ejectedId === myPlayerId) {
-          vibrate(350);
-          showToast('You were ejected! Now a Free Ghost.');
-        } else if (msg.ejectedName) {
-          showToast(
-            msg.wasDefector
-              ? `${msg.ejectedName} WAS a Defector! +1 Shield`
-              : `${msg.ejectedName} was innocent! Distrust!`,
-          );
-        } else {
-          showToast('Audit skipped — no one ejected.');
-        }
         return;
       }
       case 'ghost_state': {
         latestGhost = msg;
-        if (latestSnap && (!latestSnap.alive || latestSnap.isFreeGhost) && latestSnap.phase !== 'epilogue') {
+        if (latestSnap && !latestSnap.alive && latestSnap.phase !== 'epilogue') {
           renderGhostView(latestSnap, msg);
         }
         return;
       }
       case 'haunt_ack': {
-        if (!msg.ok && msg.reason) {
-          showToast(msg.reason);
-        } else if (msg.ok) {
+        if (!msg.ok && msg.reason) showToast(msg.reason);
+        else if (msg.ok) {
           vibrate(35);
           showToast(`Haunted ${TEAM_META[msg.lane].label} (${msg.hazard})`);
         }
@@ -477,27 +297,27 @@ const socket = new PlaySocketClient({
       }
       case 'combo': {
         vibrate([60, 30, 60]);
-        showToast(`TRAM RUSH COMBO on ${TEAM_META[msg.lane].label}! +${msg.bonusPoints}`);
+        showToast(`TRAM RUSH on ${TEAM_META[msg.lane].label}! +${msg.bonusPoints}`);
         return;
       }
       case 'revival': {
         vibrate([80, 40, 80]);
-        showToast(`${TEAM_META[msg.team].label} Legion REVIVED!`);
+        showToast(`${msg.playerName} REVIVED on ${TEAM_META[msg.team].label}!`);
         return;
       }
       case 'snapshot': {
-        pressedAction = null;
+        if (latestSnap && msg.beat !== latestSnap.beat) {
+          pressedAction = null;
+        }
         renderSnapshot(msg);
         return;
       }
       case 'beat_result': {
         if (msg.damage > 0) {
-          vibrate(200);
-          showToast(`OUCH! Team took -1 heart (${msg.action.toUpperCase()})`);
-        } else if (msg.chaos) {
-          vibrate([40, 30, 40]);
-          showToast(`CHAOS TIE-BREAK: ${msg.action.toUpperCase()}`);
-        } else if (msg.scoreDelta >= 10) {
+          vibrate(220);
+          runnerCanvas.triggerHitFlash();
+          showToast(msg.alive ? 'OUCH! -1 heart!' : 'ELIMINATED! You are now a GHOST!');
+        } else if (msg.scoreDelta >= 20) {
           showToast(`+${msg.scoreDelta} pts!`);
         }
         return;
@@ -558,42 +378,35 @@ joinForm.addEventListener('submit', (ev) => {
 for (const btn of actionButtons) {
   btn.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
-    if (
-      !latestSnap ||
-      (latestSnap.phase !== 'act1' && latestSnap.phase !== 'act2' && latestSnap.phase !== 'act3') ||
-      latestSnap.paused ||
-      !latestSnap.alive ||
-      latestSnap.isFreeGhost
-    ) {
-      return;
-    }
-    const now = performance.now();
-    if (latestSnap.distrustRemainingMs > 0 && now - lastVoteSentAt < DISTRUST_VOTE_DELAY_MS) {
-      showToast('Distrust active — voting slowed!');
-      return;
-    }
-    const action = btn.dataset.action as ActionType;
-    if (action === 'dash' && latestSnap.dashCharges <= 0) return;
-
-    lastVoteSentAt = now;
-    pressedAction = action;
-    for (const b of actionButtons) {
-      b.classList.toggle('pressed', b === btn);
-    }
-    socket.send({
-      t: 'vote',
-      beat: latestSnap.beat,
-      action,
-      double: wantDouble,
-    });
+    sendRunnerAction(btn.dataset.action as ActionType);
   });
 }
 
-btnAuditSkip.addEventListener('pointerdown', (ev) => {
-  ev.preventDefault();
-  if (!latestSnap?.activeAudit) return;
-  socket.send({ t: 'audit_vote', auditId: latestSnap.activeAudit.auditId, targetId: null });
-});
+// First-person touch swipe controls on the live canvas stage
+runnerStage.addEventListener('touchstart', (ev) => {
+  const t = ev.touches[0];
+  if (!t) return;
+  swipeStartX = t.clientX;
+  swipeStartY = t.clientY;
+}, { passive: true });
+
+runnerStage.addEventListener('touchend', (ev) => {
+  const t = ev.changedTouches[0];
+  if (!t) return;
+  const dx = t.clientX - swipeStartX;
+  const dy = t.clientY - swipeStartY;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (Math.max(absX, absY) < 26) {
+    sendRunnerAction('collect');
+    return;
+  }
+  if (absY >= absX) {
+    sendRunnerAction(dy < 0 ? 'jump' : 'slide');
+  } else {
+    sendRunnerAction(dx > 0 ? 'dash' : 'collect');
+  }
+}, { passive: true });
 
 for (const btn of laneButtons) {
   btn.addEventListener('pointerdown', (ev) => {
@@ -609,32 +422,9 @@ for (const btn of hazardButtons) {
   btn.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
     if (!latestGhost || !latestSnap || latestSnap.paused) return;
-    const hazard = btn.dataset.hazard as BaseHazardKind;
-    socket.send({ t: 'haunt', lane: selectedHauntLane, hazard });
+    socket.send({ t: 'haunt', lane: selectedHauntLane, hazard: btn.dataset.hazard as BaseHazardKind });
   });
 }
-
-window.setInterval(() => {
-  if (!views.audit.classList.contains('hidden') && auditEndsAtLocal > 0) {
-    const secs = Math.max(0, Math.ceil((auditEndsAtLocal - (Date.now() + auditClockOffsetMs)) / 1000));
-    auditCountdown.textContent = `${secs}s`;
-  }
-}, 250);
-
-btnDouble.addEventListener('pointerdown', (ev) => {
-  ev.preventDefault();
-  if (!latestSnap || (latestSnap.chips === 0 && !wantDouble)) return;
-  wantDouble = !wantDouble;
-  btnDouble.classList.toggle('active', wantDouble);
-  if (latestSnap.myVote) {
-    socket.send({
-      t: 'vote',
-      beat: latestSnap.beat,
-      action: latestSnap.myVote,
-      double: wantDouble,
-    });
-  }
-});
 
 btnNewMatch.addEventListener('click', () => {
   saveStoredSession(null);
@@ -647,3 +437,5 @@ document.addEventListener('visibilitychange', () => {
     void requestWakeLock();
   }
 });
+
+void wakeLockSentinel;

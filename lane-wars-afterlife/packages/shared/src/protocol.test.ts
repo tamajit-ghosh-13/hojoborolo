@@ -9,51 +9,57 @@ import {
 describe('protocol schemas', () => {
   it('validates client /play messages', () => {
     expect(
-      ClientPlayMessageSchema.safeParse({ t: 'join', code: 'AB12', nick: 'Riya' }).success,
+      ClientPlayMessageSchema.safeParse({
+        t: 'join',
+        code: 'AB12',
+        nick: 'Riya',
+        preferredTeam: 'blue',
+      }).success,
     ).toBe(true);
     expect(
-      ClientPlayMessageSchema.safeParse({ t: 'vote', beat: 3, action: 'jump', double: true }).success,
+      ClientPlayMessageSchema.safeParse({ t: 'action', beat: 3, action: 'jump' }).success,
     ).toBe(true);
     expect(
-      ClientPlayMessageSchema.safeParse({ t: 'vote', beat: -1, action: 'fly' }).success,
+      ClientPlayMessageSchema.safeParse({ t: 'action', beat: -1, action: 'fly' }).success,
     ).toBe(false);
   });
 
-  it('validates server /play snapshot with typed window union', () => {
+  it('validates individual first-person phone snapshot', () => {
     const parsed = ServerPlayMessageSchema.safeParse({
       t: 'snapshot',
       phase: 'act1',
       beat: 4,
+      beatProgress: 0.25,
       beatEndsAt: 5000,
       serverTime: 4200,
       paused: false,
       team: 'red',
       hearts: 3,
       maxHearts: 3,
-      shield: 0,
       dashCharges: 2,
       alive: true,
-      distrustRemainingMs: 0,
-      isFreeGhost: false,
-      playerCount: 12,
-      teamVotes: { jump: 60, slide: 20, hold: 20, dash: 0, collect: 0 },
-      myVote: 'jump',
-      myDouble: false,
-      window: {
-        kind: 'eyes',
-        upcoming: [{ beatOffset: 1, etaMs: 800, obstacle: 'barrier_jump' }],
-      },
-      chips: 1,
-      score: 40,
-      activeAudit: null,
+      isGhost: false,
+      distance: 42.5,
+      score: 120,
+      playerCount: 40,
+      aliveCount: 38,
+      teamAliveCounts: { red: 13, blue: 12, green: 13 },
+      myAction: 'jump',
+      upcomingObstacles: [{ beatOffset: 1, etaMs: 900, obstacle: 'barrier_jump' }],
+      ghostHazards: [],
     });
     expect(parsed.success).toBe(true);
-    expect(
-      ClientPlayMessageSchema.safeParse({ t: 'audit_vote', auditId: 1, targetId: 'p2' }).success,
-    ).toBe(true);
   });
 
-  it('validates projector frame and host commands', () => {
+  it('validates projector pack frame and balance_lanes host command', () => {
+    const emptyTeam = (team: 'red' | 'blue' | 'green') => ({
+      team,
+      aliveCount: 1,
+      totalCount: 1,
+      ghostCount: 0,
+      topDistance: 0,
+      revivedOnce: false,
+    });
     expect(
       ServerProjectorMessageSchema.safeParse({
         t: 'frame',
@@ -65,24 +71,22 @@ describe('protocol schemas', () => {
         paused: false,
         roomCode: 'LANE',
         joinUrl: 'http://localhost:3000',
-        playerCount: 0,
-        teamCounts: { red: 0, blue: 0, green: 0 },
-        ghostCounts: { red: 0, blue: 0, green: 0 },
+        playerCount: 1,
+        teams: {
+          red: emptyTeam('red'),
+          blue: emptyTeam('blue'),
+          green: emptyTeam('green'),
+        },
         mute: false,
         reduceMotion: false,
-        runners: [],
+        pack: [['p1', 'Riya', 0, 3, 1, 0, 0, 0, 0]],
         obstacles: [],
         hauntHazards: [],
-        votes: {
-          red: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },
-          blue: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },
-          green: { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 },
-        },
         ticker: [],
-        auditPanel: null,
       }).success,
     ).toBe(true);
 
+    expect(HostCommandSchema.safeParse({ t: 'host_cmd', cmd: 'balance_lanes' }).success).toBe(true);
     expect(HostCommandSchema.safeParse({ t: 'host_cmd', cmd: 'add_bots', count: 10 }).success).toBe(
       true,
     );

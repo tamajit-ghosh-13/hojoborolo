@@ -1,3 +1,4 @@
+import { SPEED_CURVE } from '@lane-wars/shared';
 import { describe, expect, it } from 'vitest';
 import { getObstacleAtBeat, getSpeedAtBeat } from './road.js';
 
@@ -17,7 +18,7 @@ describe('road', () => {
   });
 
   it('caps speed progression at SPEED_CURVE.max', () => {
-    expect(getSpeedAtBeat(0)).toBe(1);
-    expect(getSpeedAtBeat(1000)).toBe(2.0);
+    expect(getSpeedAtBeat(0)).toBe(SPEED_CURVE.base);
+    expect(getSpeedAtBeat(1000)).toBe(SPEED_CURVE.max);
   });
 });

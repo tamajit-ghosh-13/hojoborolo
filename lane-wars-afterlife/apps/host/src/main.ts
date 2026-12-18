@@ -1,4 +1,4 @@
-import { TEAM_META, type HostCommand, type HostStateMessage } from '@lane-wars/shared';
+import { TEAM_META, TEAM_ORDER, type HostCommand, type HostStateMessage } from '@lane-wars/shared';
 
 const hostMeta = document.getElementById('host-meta') as HTMLElement;
 const hostStats = document.getElementById('host-stats') as HTMLElement;
@@ -8,9 +8,9 @@ const inputKey = document.getElementById('input-key') as HTMLInputElement;
 const btnStart = document.getElementById('btn-start') as HTMLButtonElement;
 const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
 const btnSkip = document.getElementById('btn-skip') as HTMLButtonElement;
-const btnAudit = document.getElementById('btn-audit') as HTMLButtonElement;
 const btnEnd = document.getElementById('btn-end') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
+const btnBalance = document.getElementById('btn-balance') as HTMLButtonElement;
 const btnBots = document.getElementById('btn-bots') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
 const btnMotion = document.getElementById('btn-motion') as HTMLButtonElement;
@@ -33,22 +33,31 @@ function renderHostState(state: HostStateMessage): void {
   hostMeta.textContent = `Room ${state.roomCode} • Phase: ${state.phase.toUpperCase()} • Beat ${state.beat} • Join URL: ${state.joinUrl}`;
   hostStats.textContent = `Connected: ${state.connectedCount}/${state.playerCount} (${state.botCount} bots) • Tick p95: ${state.tickMsP95} ms`;
 
+  const counts = TEAM_ORDER.map((t) => state.teams[t].totalCount);
+  const maxLane = Math.max(...counts);
+  const minLane = Math.min(...counts);
+  const needsBalance = maxLane > 0 && minLane < maxLane && state.playerCount < 100;
+
   btnStart.disabled = state.phase !== 'lobby';
   btnPause.disabled = state.phase === 'lobby' || state.phase === 'epilogue';
   btnPause.textContent = state.paused ? 'Resume' : 'Pause';
   btnSkip.disabled = state.phase === 'lobby' || state.phase === 'epilogue';
-  btnAudit.disabled = state.phase !== 'act1' && state.phase !== 'act2' && state.phase !== 'act3';
   btnEnd.disabled = state.phase === 'epilogue';
   btnReset.disabled = state.phase === 'lobby';
+  btnBalance.disabled = !needsBalance;
+  btnBalance.textContent = needsBalance
+    ? `Balance Lanes (+${counts.reduce((acc, c) => acc + (maxLane - c), 0)} bots)`
+    : 'Lanes Balanced';
   btnMute.textContent = `Mute: ${state.mute ? 'ON' : 'OFF'}`;
   btnMotion.textContent = `Reduce Motion: ${state.reduceMotion ? 'ON' : 'OFF'}`;
 
   runnersGrid.replaceChildren();
-  for (const runner of state.runners) {
+  for (const team of TEAM_ORDER) {
+    const s = state.teams[team];
     const card = document.createElement('div');
     card.className = 'runner-card';
-    card.style.borderLeft = `4px solid ${TEAM_META[runner.team].color}`;
-    card.textContent = `${TEAM_META[runner.team].label}: ${runner.hearts}/${runner.maxHearts} ♥ | Dash ${runner.dashCharges} | ${runner.alive ? runner.state : 'DEAD'}`;
+    card.style.borderLeft = `4px solid ${TEAM_META[team].color}`;
+    card.textContent = `${TEAM_META[team].label}: ${s.aliveCount}/${s.totalCount} Alive | 👻 ${s.ghostCount} | Lead ${s.topDistance.toFixed(0)} m`;
     runnersGrid.appendChild(card);
   }
 
@@ -62,10 +71,10 @@ function renderHostState(state: HostStateMessage): void {
     nameEl.textContent = `${p.displayName}${p.isBot ? ' [BOT]' : ''}${p.connected ? '' : ' (offline)'}`;
     const teamEl = document.createElement('span');
     teamEl.textContent = TEAM_META[p.team].label;
-    const roleEl = document.createElement('span');
-    roleEl.textContent = `${p.role}${p.wasGlitched ? ' (glitched)' : ''}`;
-    const winEl = document.createElement('span');
-    winEl.textContent = p.windowKind;
+    const statusEl = document.createElement('span');
+    statusEl.textContent = p.alive ? `${p.hearts}/${p.maxHearts} ♥` : '👻 GHOST';
+    const distEl = document.createElement('span');
+    distEl.textContent = `${p.distance.toFixed(0)} m`;
     const scoreEl = document.createElement('span');
     scoreEl.textContent = `${p.score} pts`;
 
@@ -76,7 +85,7 @@ function renderHostState(state: HostStateMessage): void {
       sendCmd({ t: 'host_cmd', cmd: 'kick', playerId: p.playerId });
     });
 
-    row.append(nameEl, teamEl, roleEl, winEl, scoreEl, kickBtn);
+    row.append(nameEl, teamEl, statusEl, distEl, scoreEl, kickBtn);
     rosterList.appendChild(row);
   }
 }
@@ -118,9 +127,9 @@ btnPause.addEventListener('click', () => {
   sendCmd({ t: 'host_cmd', cmd: latestState?.paused ? 'resume' : 'pause' });
 });
 btnSkip.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'skip_act' }));
-btnAudit.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'force_audit' }));
 btnEnd.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'end' }));
 btnReset.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'reset' }));
+btnBalance.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'balance_lanes' }));
 btnBots.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'add_bots', count: 10 }));
 btnMute.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'mute' }));
 btnMotion.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'reduce_motion' }));

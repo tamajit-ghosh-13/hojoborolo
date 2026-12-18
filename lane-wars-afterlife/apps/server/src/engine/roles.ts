@@ -1,24 +1,4 @@
-import {
-  DEFECTORS_PER_TEAM,
-  DEFECTOR_MIN_TEAM_SIZE,
-  DEFECTOR_TEAM_RATIO,
-  GLITCH_RATE,
-  TEAM_ORDER,
-  type RoleKind,
-  type TeamId,
-  type WindowKind,
-} from '@lane-wars/shared';
-import type { SeededRng } from './rng.js';
-
-export const WINDOW_KINDS: readonly WindowKind[] = ['eyes', 'scout', 'oracle', 'blind'];
-
-export interface RoleAssignPlayer {
-  id: string;
-  team: TeamId;
-  role: RoleKind;
-  wasGlitched: boolean;
-  windowKind: WindowKind;
-}
+import { TEAM_ORDER, type TeamId } from '@lane-wars/shared';
 
 /**
  * Picks the team with the fewest players (breaking ties deterministically by TEAM_ORDER)
@@ -41,70 +21,10 @@ export function pickBalancedTeam(players: ReadonlyArray<{ team: TeamId }>): Team
 }
 
 /**
- * Assigns hidden Defectors (~3 per full team), Glitched feeds (~10% of Crew),
- * and balanced initial fog windows across each team.
+ * Computes evenly spread horizontal slot offsets in [-0.78, 0.78] so individual
+ * player models inside a team lane form a readable staggered pack on the projector.
  */
-export function assignRolesAndWindows<T extends RoleAssignPlayer>(
-  players: readonly T[],
-  rng: SeededRng,
-): T[] {
-  const next = players.map((p) => ({ ...p }));
-
-  for (const team of TEAM_ORDER) {
-    const teamPlayers = rng.shuffle(next.filter((p) => p.team === team));
-    const teamSize = teamPlayers.length;
-    if (teamSize === 0) continue;
-
-    const defectorCount =
-      teamSize < DEFECTOR_MIN_TEAM_SIZE
-        ? 0
-        : Math.min(DEFECTORS_PER_TEAM, Math.max(1, Math.round(teamSize * DEFECTOR_TEAM_RATIO)));
-
-    for (let i = 0; i < teamPlayers.length; i += 1) {
-      const player = teamPlayers[i]!;
-      if (i < defectorCount) {
-        player.role = 'defector';
-        player.wasGlitched = false;
-        // Defectors see true own-lane details so they can sabotage intentionally.
-        player.windowKind = i % 2 === 0 ? 'eyes' : 'oracle';
-      } else {
-        player.role = 'crew';
-        player.wasGlitched = false;
-        player.windowKind = WINDOW_KINDS[i % WINDOW_KINDS.length]!;
-      }
-    }
-
-    const crewPlayers = teamPlayers.filter((p) => p.role === 'crew');
-    const glitchCount = Math.round(crewPlayers.length * GLITCH_RATE);
-    for (let i = 0; i < glitchCount && i < crewPlayers.length; i += 1) {
-      crewPlayers[i]!.wasGlitched = true;
-    }
-  }
-
-  return next;
-}
-
-/**
- * Rotates fog windows across living Crew players so nobody is stuck Blind permanently.
- * Defectors keep clear windows (`eyes` or `oracle`) so they always see the true road.
- */
-export function rotateWindows<T extends RoleAssignPlayer>(
-  players: readonly T[],
-  rng: SeededRng,
-): T[] {
-  return players.map((player) => {
-    if (player.role === 'defector') {
-      return {
-        ...player,
-        windowKind: player.windowKind === 'eyes' ? 'oracle' : 'eyes',
-      };
-    }
-    const idx = WINDOW_KINDS.indexOf(player.windowKind);
-    const offset = 1 + rng.nextInt(WINDOW_KINDS.length - 1);
-    const nextWindow = WINDOW_KINDS[(idx + offset) % WINDOW_KINDS.length]!;
-    return {
-      ...player,
-      windowKind: nextWindow,
-    };
-  });
+export function assignLaneSlot(teamMemberIndex: number): number {
+  const pattern = [0, -0.52, 0.52, -0.26, 0.26, -0.78, 0.78, -0.39, 0.39, -0.65, 0.65, -0.13, 0.13];
+  return pattern[teamMemberIndex % pattern.length]!;
 }

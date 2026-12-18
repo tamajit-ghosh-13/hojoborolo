@@ -1,79 +1,38 @@
-import { ACT_I_DURATION_S, BEAT_MS, THE_DROP_DURATION_S } from '@lane-wars/shared';
 import { describe, expect, it } from 'vitest';
-import { createRng } from './rng.js';
-import {
-  addPlayerToRoom,
-  createRoomState,
-  skipCurrentAct,
-  startMatch,
-  stepSimulation,
-} from './phases.js';
+import { addPlayerToRoom, createRoomState, resetRoomForNewMatch, startMatch, stepSimulation } from './phases.js';
 
-describe('phases', () => {
-  it('transitions lobby -> act1 -> the_drop -> act2 -> act3 -> epilogue', () => {
-    const rng = createRng(100);
-    let room = createRoomState(100, 'ABCD');
-    for (let i = 0; i < 12; i += 1) {
-      room = addPlayerToRoom(room, {
-        id: `p${i}`,
-        displayName: `Runner${i}`,
-        token: `t${i}`,
-        isBot: true,
-        nowMs: 0,
-      }).state;
-    }
-
-    room = startMatch(room, rng);
-    expect(room.phase).toBe('act1');
-
-    // Late joiners during Act I are strictly Crew, never Defector.
-    const late = addPlayerToRoom(room, {
-      id: 'late1',
-      displayName: 'LateJoiner',
-      token: 'tl1',
-      isBot: false,
-      nowMs: 5000,
-    });
-    expect(late.player.role).toBe('crew');
-    expect(late.player.wasGlitched).toBe(false);
-    room = late.state;
-
-    room = skipCurrentAct(room);
-    expect(room.phase).toBe('the_drop');
-
-    // Advance past The Drop duration -> transitions into Act II and opens first Audit.
-    const afterDrop = stepSimulation(room, THE_DROP_DURATION_S * 1000, rng);
-    expect(afterDrop.state.phase).toBe('act2');
-    expect(afterDrop.auditOpened).toBe(true);
-    expect(afterDrop.state.activeAudit).not.toBeNull();
-
-    room = skipCurrentAct(afterDrop.state);
-    expect(room.phase).toBe('act3');
-
-    room = skipCurrentAct(room);
-    expect(room.phase).toBe('epilogue');
-    expect(room.revealCache).not.toBeNull();
-    expect(room.revealCache!.leaderboard.length).toBe(13);
-    expect(room.revealCache!.defectors.length).toBeGreaterThan(0);
-  });
-
-  it('transitions act1 -> the_drop automatically after ACT_I_DURATION_S', () => {
-    const rng = createRng(42);
-    let room = createRoomState(42, 'AUTO');
+describe('phases & last-lane-standing', () => {
+  it('ends the match and crowns the last lane with a living player standing', () => {
+    let room = createRoomState(42, 'LAST');
     room = addPlayerToRoom(room, {
-      id: 'p1',
-      displayName: 'Solo',
-      token: 't1',
+      id: 'r1',
+      displayName: 'RedHero',
+      token: 'tr',
       isBot: false,
       nowMs: 0,
+      preferredTeam: 'red',
     }).state;
-    room = startMatch(room, rng);
-    // Give shield/hearts high enough to survive to ACT_I_DURATION_S.
-    room.runners.red.hearts = 200;
-    const steps = Math.ceil((ACT_I_DURATION_S * 1000) / BEAT_MS);
-    for (let i = 0; i < steps && room.phase === 'act1'; i += 1) {
-      room = stepSimulation(room, BEAT_MS, rng).state;
-    }
-    expect(room.phase).toBe('the_drop');
+    room = addPlayerToRoom(room, {
+      id: 'b1',
+      displayName: 'BlueDown',
+      token: 'tb',
+      isBot: false,
+      nowMs: 0,
+      preferredTeam: 'blue',
+    }).state;
+    room = startMatch(room);
+    room.players.get('b1')!.alive = false;
+    room.players.get('b1')!.hearts = 0;
+
+    const tick = stepSimulation(room, 50);
+    expect(tick.matchEnded).toBe(true);
+    expect(tick.state.phase).toBe('epilogue');
+    expect(tick.state.revealCache?.winningTeam).toBe('red');
+    expect(tick.state.revealCache?.lastSurvivor?.displayName).toBe('RedHero');
+
+    const reset = resetRoomForNewMatch(tick.state, 999);
+    expect(reset.phase).toBe('lobby');
+    expect(reset.players.get('b1')!.alive).toBe(true);
+    expect(reset.players.get('r1')!.score).toBe(0);
   });
 });

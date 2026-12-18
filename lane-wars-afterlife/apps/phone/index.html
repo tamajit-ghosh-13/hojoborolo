@@ -13,9 +13,9 @@
 
       <section id="view-join" class="view">
         <div class="brand">
-          <div class="eyebrow">CROWD RUNNER</div>
+          <div class="eyebrow">HAUNTED CARNIVAL</div>
           <h1>LANE WARS</h1>
-          <p class="subtitle">One road. Hidden eyes. Trust nobody.</p>
+          <p class="subtitle">Dodge hurdles. Outlast every lane. Haunt the survivors.</p>
         </div>
         <form id="join-form" class="card form-card">
           <label class="field">
@@ -24,7 +24,7 @@
           </label>
           <label class="field">
             <span>Nickname</span>
-            <input id="input-nick" type="text" minlength="2" maxlength="16" autocomplete="off" placeholder="Your name on screen" required />
+            <input id="input-nick" type="text" minlength="2" maxlength="16" autocomplete="off" placeholder="Your name on projector" required />
           </label>
           <p id="join-error" class="error-text hidden"></p>
           <button id="btn-join" type="submit" class="btn-primary">JOIN MATCH</button>
@@ -39,97 +39,66 @@
         <div class="card center-card">
           <div class="pulse-ring"></div>
           <h2>Waiting for Host</h2>
-          <p id="lobby-count" class="muted">Eyes on the projector…</p>
+          <p id="lobby-count" class="muted">Find your character on the projector…</p>
         </div>
       </section>
 
       <section id="view-runner" class="view hidden">
         <div class="top-bar">
           <span id="runner-team-badge" class="team-badge"></span>
-          <div id="runner-hearts" class="hearts" aria-label="Team hearts"></div>
+          <div id="runner-hearts" class="hearts" aria-label="Your hearts"></div>
           <span id="runner-score" class="score-pill">0 pts</span>
         </div>
 
-        <div id="defector-pill" class="defector-pill hidden">SECRET DEFECTOR — BLEED YOUR LANE</div>
-        <div id="distrust-pill" class="distrust-pill hidden">DISTRUST ACTIVE — VOTES SLOWED</div>
-        <div id="ghost-pill" class="ghost-pill hidden">FREE GHOST — EJECTED (Haunt unlocks next!)</div>
+        <div class="runner-meta-bar">
+          <span id="runner-alive-pill" class="muted">Alive: 0/0</span>
+          <span id="dash-label" class="dash-pill">Dash: 2</span>
+        </div>
 
-        <div id="window-panel" class="card window-card">
-          <div class="window-header">
-            <span id="window-title" class="window-title">EYES</span>
-            <span id="shield-pill" class="shield-pill hidden">🛡 1</span>
-            <span id="beat-timer" class="beat-pill">Beat 0</span>
-          </div>
-          <div id="window-body" class="window-body"></div>
+        <div id="runner-stage" class="runner-stage" aria-label="First-person runner view">
+          <canvas id="runner-canvas"></canvas>
+          <div id="swipe-hint" class="swipe-hint">Swipe ↑ Jump • ↓ Slide • → Dash</div>
         </div>
 
         <div class="controls-dock">
-          <div class="meta-row">
-            <span id="dash-label" class="muted">Dash: 2</span>
-            <button id="btn-double" type="button" class="chip-toggle">
-              <span id="double-label">2× Nerve (1)</span>
-            </button>
-          </div>
           <div class="action-grid">
             <button type="button" class="act-btn" data-action="jump">
               <span class="act-icon">▲</span>
               <span class="act-name">JUMP</span>
-              <span class="act-pct" data-pct="jump">0%</span>
             </button>
             <button type="button" class="act-btn" data-action="slide">
               <span class="act-icon">▼</span>
               <span class="act-name">SLIDE</span>
-              <span class="act-pct" data-pct="slide">0%</span>
-            </button>
-            <button type="button" class="act-btn" data-action="hold">
-              <span class="act-icon">●</span>
-              <span class="act-name">HOLD</span>
-              <span class="act-pct" data-pct="hold">0%</span>
             </button>
             <button type="button" class="act-btn" data-action="dash">
               <span class="act-icon">⚡</span>
               <span class="act-name">DASH</span>
-              <span class="act-pct" data-pct="dash">0%</span>
             </button>
             <button type="button" class="act-btn act-collect" data-action="collect">
               <span class="act-icon">◆</span>
               <span class="act-name">COINS</span>
-              <span class="act-pct" data-pct="collect">0%</span>
             </button>
           </div>
-        </div>
-      </section>
-
-      <section id="view-audit" class="view hidden">
-        <div class="top-bar">
-          <span id="audit-team-badge" class="team-badge"></span>
-          <span class="audit-title">EMERGENCY AUDIT</span>
-          <span id="audit-countdown" class="audit-ring">15s</span>
-        </div>
-        <div class="card audit-card">
-          <p class="muted">Vote who is sabotaging your lane (or Skip):</p>
-          <div id="audit-candidates" class="audit-list"></div>
-          <button id="btn-audit-skip" type="button" class="btn-secondary">SKIP VOTE</button>
         </div>
       </section>
 
       <section id="view-ghost" class="view hidden">
         <div class="top-bar">
           <span id="ghost-team-badge" class="team-badge"></span>
-          <span id="ghost-mode-pill" class="ghost-badge">GHOST</span>
+          <span id="ghost-mode-pill" class="ghost-badge">GHOST (×1.5)</span>
           <span id="ghost-score" class="score-pill">0 pts</span>
         </div>
 
         <div class="card ghost-status-card">
           <div class="window-header">
             <span class="window-title">SPOOK ENERGY</span>
-            <span id="ghost-energy-label" class="beat-pill">40 / 100</span>
+            <span id="ghost-energy-label" class="beat-pill">45 / 100</span>
           </div>
           <div class="energy-track">
             <div id="ghost-energy-fill" class="energy-fill"></div>
           </div>
           <div id="ghost-revive-row" class="revive-row hidden">
-            <span id="ghost-revive-label">Legion Revival: 0 / 400</span>
+            <span id="ghost-revive-label">Legion Revival: 0 / 450</span>
           </div>
           <div id="ghost-combo-hint" class="combo-hint hidden">COMBO BUILDING!</div>
         </div>
@@ -141,11 +110,11 @@
             <button type="button" class="lane-btn" data-lane="green">▲ GREEN</button>
           </div>
           <div class="hazard-grid" id="ghost-hazards">
-            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>14</span></button>
-            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>18</span></button>
-            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>22</span></button>
-            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>26</span></button>
-            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>30</span></button>
+            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>12</span></button>
+            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>16</span></button>
+            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>18</span></button>
+            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>20</span></button>
+            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>24</span></button>
             <button type="button" class="haz-btn" data-hazard="tram">🚋 Tram <span>38</span></button>
           </div>
         </div>
@@ -157,7 +126,7 @@
           <h2 id="result-title">Final Score</h2>
           <div id="result-score" class="big-score">0</div>
           <p id="result-rank" class="muted"></p>
-          <div id="result-role" class="role-reveal"></div>
+          <div id="result-stats" class="role-reveal"></div>
           <div id="result-awards" class="awards-list"></div>
           <button id="btn-new-match" type="button" class="btn-secondary">Leave / Join New Room</button>
         </div>
