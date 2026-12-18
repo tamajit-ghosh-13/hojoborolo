@@ -137,6 +137,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   const projectorClients = new Set<WebSocket>();
   const hostClients = new Set<WebSocket>();
   const tickDurations: number[] = [];
+  let invalidMessages = 0;
+  let lastProjectorBytes = 0;
+  let maxProjectorBytes = 0;
 
   const wssPlay = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const wssProjector = new WebSocketServer({ noServer: true, perMessageDeflate: false });
@@ -170,6 +173,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           beat: room.beat,
           tickMsP95: computeTickP95(),
           rssMb,
+          invalidMessages,
+          lastProjectorBytes,
+          maxProjectorBytes,
         }),
       );
       return;
@@ -217,6 +223,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     if (projectorClients.size === 0) return;
     const frame = serializeProjector(room, Date.now(), getJoinUrl());
     const raw = JSON.stringify(frame);
+    const bytes = Buffer.byteLength(raw, 'utf8');
+    lastProjectorBytes = bytes;
+    if (bytes > maxProjectorBytes) maxProjectorBytes = bytes;
     for (const ws of projectorClients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(raw);
     }
@@ -346,11 +355,13 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       try {
         rawJson = JSON.parse(data.toString('utf8'));
       } catch {
+        invalidMessages += 1;
         return;
       }
 
       const parsed = ClientPlayMessageSchema.safeParse(rawJson);
       if (!parsed.success) {
+        invalidMessages += 1;
         sendJson(ws, { t: 'error', code: 'BAD_MESSAGE', msg: 'Invalid message shape.' });
         return;
       }

@@ -48,6 +48,7 @@ function getArg(flag: string, fallback: string): string {
 
 function parseDurationMs(raw: string): number {
   const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return 0;
   if (trimmed.endsWith('ms')) return Math.max(0, Number(trimmed.slice(0, -2)) || 0);
   if (trimmed.endsWith('s')) return Math.max(0, (Number(trimmed.slice(0, -1)) || 0) * 1000);
   return Math.max(0, Number(trimmed) || 0);
@@ -59,17 +60,18 @@ async function runSwarm(): Promise<void> {
   const code = getArg('--code', '');
   const count = Number(getArg('--clients', getArg('--join', mode === 'load' ? '100' : '55')));
   const rampMs = parseDurationMs(getArg('--ramp', mode === 'load' ? '10s' : '2s'));
+  const durationMs = parseDurationMs(getArg('--duration', mode === 'load' ? '0' : '0'));
   const hostKey = getArg('--host-key', process.env.HOST_KEY ?? '');
 
   if (!code) {
     const healthUrl = url.replace(/^ws/, 'http').replace(/\/play$/, '/api/health');
     const res = await fetch(healthUrl);
     const data = (await res.json()) as { roomCode: string };
-    await spawnBots(url, data.roomCode, count, rampMs, mode === 'load', hostKey);
+    await spawnBots(url, data.roomCode, count, rampMs, durationMs, mode === 'load', hostKey);
     return;
   }
 
-  await spawnBots(url, code, count, rampMs, mode === 'load', hostKey);
+  await spawnBots(url, code, count, rampMs, durationMs, mode === 'load', hostKey);
 }
 
 async function spawnBots(
@@ -77,6 +79,7 @@ async function spawnBots(
   roomCode: string,
   count: number,
   rampMs: number,
+  durationMs: number,
   measureLatency: boolean,
   hostKey: string,
 ): Promise<void> {
@@ -86,33 +89,54 @@ async function spawnBots(
   const sockets: WebSocket[] = [];
   const interval = count > 1 ? Math.floor(rampMs / count) : 0;
   let dropped = 0;
+  let maxPhonePayloadBytes = 0;
+  let maxSnapshotBytes = 0;
+  let maxProjectorFrameBytes = 0;
+  let projectorFrames = 0;
 
-  console.log(`Connecting ${count} bots to ${url} (room ${roomCode}) over ${rampMs}ms...`);
+  console.log(
+    `Connecting ${count} bots to ${url} (room ${roomCode}) over ${rampMs}ms${durationMs > 0 ? ` for ${durationMs / 1000}s` : ''}...`,
+  );
 
   let hostTickP95 = 0;
-  let serverRssMb = 0;
+  let peakTickP95 = 0;
+  let peakRssMb = 0;
   let serverGhosts = 0;
+  let invalidMessages = 0;
+  let hostWs: WebSocket | null = null;
+  let projWs: WebSocket | null = null;
+
+  if (measureLatency) {
+    const projUrl = url.replace(/\/play$/, '/projector');
+    projWs = new WebSocket(projUrl);
+    projWs.on('message', (raw) => {
+      const bytes = Buffer.byteLength(raw.toString('utf8'), 'utf8');
+      projectorFrames += 1;
+      if (bytes > maxProjectorFrameBytes) maxProjectorFrameBytes = bytes;
+    });
+  }
+
   if (measureLatency && hostKey) {
     const hostUrl = url.replace(/\/play$/, `/host?key=${encodeURIComponent(hostKey)}`);
-    const hostWs = new WebSocket(hostUrl);
+    hostWs = new WebSocket(hostUrl);
     hostWs.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString('utf8')) as { t?: string; tickMsP95?: number };
         if (msg.t === 'host_state' && typeof msg.tickMsP95 === 'number') {
           hostTickP95 = msg.tickMsP95;
+          if (hostTickP95 > peakTickP95) peakTickP95 = hostTickP95;
         }
       } catch {
         // Ignore parse error.
       }
     });
     setTimeout(() => {
-      if (hostWs.readyState === WebSocket.OPEN) {
+      if (hostWs && hostWs.readyState === WebSocket.OPEN) {
         hostWs.send(JSON.stringify({ t: 'host_cmd', cmd: 'start' }));
       }
     }, rampMs + 400);
-    // Periodically force an audit in load mode so Free Ghosts also exercise haunt paths.
     setTimeout(() => {
-      if (hostWs.readyState === WebSocket.OPEN) {
+      if (hostWs && hostWs.readyState === WebSocket.OPEN) {
         hostWs.send(JSON.stringify({ t: 'host_cmd', cmd: 'skip_act' }));
       }
     }, rampMs + 8000);
@@ -135,9 +159,13 @@ async function spawnBots(
       });
 
       ws.on('message', (raw) => {
+        const str = raw.toString('utf8');
+        const bytes = Buffer.byteLength(str, 'utf8');
+        if (bytes > maxPhonePayloadBytes) maxPhonePayloadBytes = bytes;
+
         let msg: ServerPlayMessage;
         try {
-          msg = JSON.parse(raw.toString('utf8')) as ServerPlayMessage;
+          msg = JSON.parse(str) as ServerPlayMessage;
         } catch {
           return;
         }
@@ -174,6 +202,7 @@ async function spawnBots(
           }
         }
         if (msg.t === 'snapshot') {
+          if (bytes > maxSnapshotBytes) maxSnapshotBytes = bytes;
           if (pendingVoteSentAt > 0) {
             latencies.push(performance.now() - pendingVoteSentAt);
             pendingVoteSentAt = 0;
@@ -181,8 +210,6 @@ async function spawnBots(
           const running = msg.phase === 'act1' || msg.phase === 'act2' || msg.phase === 'act3';
           if (running && !msg.paused && msg.alive && !msg.isFreeGhost && msg.beat !== lastVotedBeat) {
             lastVotedBeat = msg.beat;
-            // In load mode, have Red team (34 bots) and half of Blue bots play recklessly early
-            // so >= 40 ghosts become active and test Ghost Legion load alongside living runners.
             const act =
               measureLatency && msg.team === 'red'
                 ? ('hold' as const)
@@ -205,32 +232,65 @@ async function spawnBots(
     }, i * interval);
   }
 
+  const metricsUrl = url.replace(/^ws/, 'http').replace(/\/play$/, '/api/metrics');
+  const pollMetrics = async () => {
+    try {
+      const res = await fetch(metricsUrl);
+      const m = (await res.json()) as {
+        rssMb: number;
+        tickMsP95: number;
+        ghosts: number;
+        invalidMessages: number;
+        maxProjectorBytes: number;
+      };
+      if (m.rssMb > peakRssMb) peakRssMb = m.rssMb;
+      hostTickP95 = m.tickMsP95;
+      if (m.tickMsP95 > peakTickP95) peakTickP95 = m.tickMsP95;
+      serverGhosts = m.ghosts;
+      invalidMessages = m.invalidMessages;
+      if (m.maxProjectorBytes > maxProjectorFrameBytes) maxProjectorFrameBytes = m.maxProjectorBytes;
+    } catch {
+      // Ignore transient fetch errors.
+    }
+  };
+
+  const printReport = (label: string) => {
+    if (latencies.length === 0) return;
+    const sorted = [...latencies].sort((a, b) => a - b);
+    const p = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!.toFixed(1);
+    const hSorted = [...hauntLatencies].sort((a, b) => a - b);
+    const hp95 = hSorted.length > 0 ? hSorted[Math.floor(hSorted.length * 0.95)]!.toFixed(1) : 'n/a';
+    console.log(
+      `${label} acks=${sorted.length} p50=${p(0.5)}ms p95=${p(0.95)}ms p99=${p(0.99)}ms | haunt_acks=${hSorted.length} haunt_p95=${hp95}ms | ghosts=${serverGhosts} | tick_p95=${hostTickP95}ms (peak ${peakTickP95}ms) | rss_peak=${peakRssMb}MB | snap_max=${maxSnapshotBytes}B (any=${maxPhonePayloadBytes}B) | proj_max=${maxProjectorFrameBytes}B (${projectorFrames} frames) | dropped=${dropped} invalid=${invalidMessages}`,
+    );
+  };
+
+  let reportTimer: NodeJS.Timeout | null = null;
   if (measureLatency) {
-    const metricsUrl = url.replace(/^ws/, 'http').replace(/\/play$/, '/api/metrics');
-    setInterval(async () => {
-      try {
-        const res = await fetch(metricsUrl);
-        const m = (await res.json()) as { rssMb: number; tickMsP95: number; ghosts: number };
-        serverRssMb = m.rssMb;
-        hostTickP95 = m.tickMsP95;
-        serverGhosts = m.ghosts;
-      } catch {
-        // Ignore transient fetch errors.
-      }
-      if (latencies.length === 0) return;
-      const sorted = [...latencies].sort((a, b) => a - b);
-      const p = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!.toFixed(1);
-      const hSorted = [...hauntLatencies].sort((a, b) => a - b);
-      const hp95 = hSorted.length > 0 ? hSorted[Math.floor(hSorted.length * 0.95)]!.toFixed(1) : 'n/a';
-      console.log(
-        `[load] acks=${sorted.length} p50=${p(0.5)}ms p95=${p(0.95)}ms p99=${p(0.99)}ms | haunt_acks=${hSorted.length} haunt_p95=${hp95}ms | ghosts=${serverGhosts} | tick_p95=${hostTickP95}ms | rss=${serverRssMb}MB | dropped=${dropped}`,
-      );
-    }, 4000);
+    reportTimer = setInterval(async () => {
+      await pollMetrics();
+      printReport('[load]');
+    }, 5000);
+  }
+
+  const cleanupAndExit = async () => {
+    if (reportTimer) clearInterval(reportTimer);
+    await pollMetrics();
+    printReport('[FINAL]');
+    for (const s of sockets) s.close();
+    hostWs?.close();
+    projWs?.close();
+    process.exit(0);
+  };
+
+  if (durationMs > 0) {
+    setTimeout(() => {
+      void cleanupAndExit();
+    }, durationMs);
   }
 
   process.on('SIGINT', () => {
-    for (const s of sockets) s.close();
-    process.exit(0);
+    void cleanupAndExit();
   });
 }
 

@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm -r --parallel dev",
+    "dev:server": "pnpm --filter @lane-wars/server dev",
+    "start": "node apps/server/dist/index.js",
     "build": "pnpm --filter @lane-wars/shared build && pnpm --filter @lane-wars/phone build && pnpm --filter @lane-wars/projector build && pnpm --filter @lane-wars/host build && pnpm --filter @lane-wars/server build && pnpm --filter @lane-wars/bots build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
