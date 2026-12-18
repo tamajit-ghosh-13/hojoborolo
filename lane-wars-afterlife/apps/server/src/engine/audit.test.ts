@@ -1,7 +1,7 @@
 import { AUDIT_ACCUSE_BONUS, DEFECTOR_EJECT_PENALTY } from '@lane-wars/shared';
 import { describe, expect, it } from 'vitest';
 import { openAudit, recordAuditVote, resolveAudit } from './audit.js';
-import { addPlayerToRoom, createRoomState, startMatch } from './phases.js';
+import { addPlayerToRoom, createRoomState, removePlayerFromRoom, startMatch } from './phases.js';
 import { createRng } from './rng.js';
 
 describe('audit', () => {
@@ -100,5 +100,31 @@ describe('audit', () => {
     const res = resolveAudit(room);
     const greenOut = res.outcomes.find((o) => o.team === 'green')!;
     expect(greenOut.ejectedId).toBeNull();
+  });
+
+  it('purges kicked candidate votes cleanly and still emits team outcome', () => {
+    const rng = createRng(42);
+    let room = createRoomState(42, 'AUD4');
+    for (let i = 0; i < 9; i += 1) {
+      room = addPlayerToRoom(room, {
+        id: `p${i}`,
+        displayName: `Player${i}`,
+        token: `tok${i}`,
+        isBot: false,
+        nowMs: 0,
+      }).state;
+    }
+    room = startMatch(room, rng);
+    room = { ...room, phase: 'act2' };
+    room = openAudit(room);
+
+    const redPlayers = Array.from(room.players.values()).filter((p) => p.team === 'red');
+    room = recordAuditVote(room, redPlayers[0]!.id, room.activeAudit!.auditId, redPlayers[1]!.id);
+    room = removePlayerFromRoom(room, redPlayers[1]!.id);
+
+    const res = resolveAudit(room);
+    const redOut = res.outcomes.find((o) => o.team === 'red');
+    expect(redOut).toBeDefined();
+    expect(redOut!.ejectedId).toBeNull();
   });
 });

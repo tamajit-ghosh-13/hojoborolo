@@ -309,6 +309,8 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
 function renderSnapshot(snap: SnapshotMessage): void {
   latestSnap = snap;
   if (snap.phase === 'lobby') {
+    latestGhost = null;
+    pressedAction = null;
     showView('lobby');
     renderTeamBadge(lobbyTeamBadge, snap.team);
     lobbyCount.textContent = `${snap.playerCount} players in room — watch the projector`;

@@ -227,7 +227,25 @@ export function resolveAudit(state: RoomState): {
 
     const ejectedId = topCandidates[0]!;
     const ejected = nextPlayers.get(ejectedId);
-    if (!ejected) continue;
+    if (!ejected) {
+      outcomes.push({
+        auditId: audit.auditId,
+        team,
+        ejectedId: null,
+        ejectedName: null,
+        wasDefector: null,
+        shieldGranted: false,
+        distrusted: false,
+      });
+      events.push({
+        t: 'audit',
+        beat: state.beat,
+        team,
+        ejectedId: null,
+        wasDefector: null,
+      });
+      continue;
+    }
 
     ejected.isFreeGhost = true;
     ejected.ejectedAtBeat = state.beat;

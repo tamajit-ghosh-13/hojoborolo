@@ -8,7 +8,16 @@ export class TokenAuthority {
   private readonly secret: Buffer;
 
   constructor(secret?: string) {
-    this.secret = secret ? Buffer.from(secret, 'utf8') : randomBytes(32);
+    if (secret) {
+      const decoded = Buffer.from(secret, 'base64url');
+      this.secret = decoded.length >= 16 ? decoded : Buffer.from(secret, 'utf8');
+    } else {
+      this.secret = randomBytes(32);
+    }
+  }
+
+  exportSecret(): string {
+    return this.secret.toString('base64url');
   }
 
   sign(playerId: string, roomCode: string): string {

@@ -207,17 +207,18 @@ export function placeGhostHazard(
     return { ok: false, reason: 'Hazard is on cooldown.', state };
   }
 
-  const nextPlayers = new Map<string, PlayerState>();
-  for (const [id, p] of state.players) {
-    nextPlayers.set(id, { ...p, hazardCooldownsUntil: { ...p.hazardCooldownsUntil } });
-  }
+  const nextPlayers = new Map(state.players);
   const nextRunners: Record<TeamId, TeamRunnerState> = {
     red: { ...state.runners.red },
     blue: { ...state.runners.blue },
     green: { ...state.runners.green },
   };
 
-  const actor = nextPlayers.get(playerId)!;
+  const actor = {
+    ...player,
+    hazardCooldownsUntil: { ...player.hazardCooldownsUntil },
+  };
+  nextPlayers.set(playerId, actor);
   actor.spookEnergy = Math.max(0, actor.spookEnergy - cost);
   actor.hazardCooldownsUntil[hazard] = state.elapsedMs + HAUNT_COOLDOWNS_MS[hazard];
   actor.hauntsPlaced += 1;
@@ -266,6 +267,8 @@ export function placeGhostHazard(
     placedHazard = tramRush;
 
     for (const cId of contributors) {
+      const prev = nextPlayers.get(cId);
+      if (prev && prev !== actor) nextPlayers.set(cId, { ...prev });
       awardGhostPoints(nextPlayers, nextRunners, state, cId, COMBO_BONUS_POINTS);
     }
 
@@ -322,22 +325,22 @@ export function regenSpookEnergy(state: RoomState, deltaMs: number): RoomState {
     SPOOK_REGEN_PER_S * (state.phase === 'act3' ? SPOOK_ACT3_MULTIPLIER : 1) * (deltaMs / 1000);
   if (rate <= 0) return state;
 
-  let changed = false;
-  const nextPlayers = new Map<string, PlayerState>();
+  let nextPlayers: Map<string, PlayerState> | null = null;
   for (const [id, p] of state.players) {
     if (isPlayerGhost(p, state) && p.spookEnergy < SPOOK_MAX) {
-      changed = true;
+      if (!nextPlayers) {
+        nextPlayers = new Map(state.players);
+      }
       nextPlayers.set(id, { ...p, spookEnergy: Math.min(SPOOK_MAX, p.spookEnergy + rate) });
-    } else {
-      nextPlayers.set(id, p);
     }
   }
 
-  return changed ? { ...state, players: nextPlayers } : state;
+  return nextPlayers ? { ...state, players: nextPlayers } : state;
 }
 
 /**
  * Resolves telegraphed Ghost hazards whose telegraph window elapsed on the beat.
+ * Enforces `maxDamageThisBeat` so road + multi-tram collisions cannot double-kill in one beat.
  */
 export function resolveLiveGhostHazards(
   state: RoomState,
@@ -346,6 +349,7 @@ export function resolveLiveGhostHazards(
   dashAvailableBeforeBeat: boolean,
   nextPlayers: Map<string, PlayerState>,
   nextRunners: Record<TeamId, TeamRunnerState>,
+  maxDamageThisBeat = 1,
 ): { remainingHazards: PendingGhostHazard[]; resolution: GhostHazardResolution } {
   const runner = nextRunners[team];
   const due: PendingGhostHazard[] = [];
@@ -385,7 +389,7 @@ export function resolveLiveGhostHazards(
     if (isLethalHazard(hazard.hazard)) {
       if (runner.shield > 0) {
         runner.shield -= 1;
-      } else {
+      } else if (damageDealt < maxDamageThisBeat) {
         runner.hearts = Math.max(0, runner.hearts - 1);
         damageDealt += 1;
         if (runner.hearts === 0) {

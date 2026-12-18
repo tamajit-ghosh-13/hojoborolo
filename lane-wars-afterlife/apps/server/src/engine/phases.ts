@@ -274,9 +274,21 @@ export function removePlayerFromRoom(state: RoomState, playerId: string): RoomSt
   if (!state.players.has(playerId)) return state;
   const nextPlayers = new Map(state.players);
   nextPlayers.delete(playerId);
+
+  let nextAudit = state.activeAudit;
+  if (nextAudit) {
+    const nextVotes = new Map<string, string | null>();
+    for (const [voterId, targetId] of nextAudit.votes) {
+      if (voterId === playerId || targetId === playerId) continue;
+      nextVotes.set(voterId, targetId);
+    }
+    nextAudit = { ...nextAudit, votes: nextVotes };
+  }
+
   return {
     ...state,
     players: nextPlayers,
+    activeAudit: nextAudit,
   };
 }
 
@@ -484,6 +496,55 @@ export function endMatch(state: RoomState): RoomState {
     eventLog: appendEvents(state.eventLog, [
       { t: 'phase', beat: state.beat, from: state.phase, to: 'epilogue' },
     ]),
+  };
+}
+
+/**
+ * Resets a finished or active room back to the Lobby with a fresh seed while
+ * preserving existing players' seats, connections, and re-balanced teams.
+ */
+export function resetRoomForNewMatch(state: RoomState, newSeed: number): RoomState {
+  const nextPlayers = new Map<string, PlayerState>();
+  for (const [id, p] of state.players) {
+    nextPlayers.set(id, {
+      ...p,
+      role: 'crew',
+      wasGlitched: false,
+      windowKind: 'eyes',
+      isFreeGhost: false,
+      ejectedAtBeat: null,
+      ejectedAtMs: null,
+      spookEnergy: SPOOK_START,
+      hazardCooldownsUntil: {
+        pothole: 0,
+        banana: 0,
+        fake_coin: 0,
+        dhaka: 0,
+        jhumka: 0,
+        tram: 0,
+      },
+      hauntPoints: 0,
+      hauntsPlaced: 0,
+      score: 0,
+      chips: CHIPS_START,
+      currentVote: null,
+      currentVoteBeat: -1,
+      currentDouble: false,
+      lastVoteElapsedMs: -10_000,
+      correctVotes: 0,
+      totalVotes: 0,
+      contrarianPoints: 0,
+      glitchedWrongVotes: 0,
+      heartsCaused: 0,
+      lastScoreDelta: 0,
+    });
+  }
+
+  return {
+    ...createRoomState(newSeed, state.roomCode),
+    mute: state.mute,
+    reduceMotion: state.reduceMotion,
+    players: nextPlayers,
   };
 }
 

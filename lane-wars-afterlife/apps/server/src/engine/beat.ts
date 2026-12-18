@@ -3,7 +3,6 @@ import {
   DASH_CHARGES_MAX,
   DASH_REGEN_BEATS,
   DISTRUST_VOTE_DELAY_MS,
-  HEARTS,
   PAYOUT_CAP,
   TEAM_ORDER,
   type ActionType,
@@ -207,7 +206,7 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
   };
   const nextPlayers = new Map<string, PlayerState>();
   for (const [id, p] of state.players) {
-    nextPlayers.set(id, { ...p, hazardCooldownsUntil: { ...p.hazardCooldownsUntil } });
+    nextPlayers.set(id, { ...p });
   }
 
   const events: GameEvent[] = [];
@@ -331,15 +330,10 @@ export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionRes
       dashAvailableBeforeBeat,
       nextPlayers,
       nextRunners,
+      damage > 0 ? 0 : 1,
     );
     remainingGhostHazards = ghostRes.remainingHazards;
-    // Cap total heart loss per beat at 1 so road + ghost hazards never double-hit on one vote.
-    if (damage === 0) {
-      damage += ghostRes.resolution.damageDealt;
-    } else if (ghostRes.resolution.damageDealt > 0 && runner.hearts < HEARTS) {
-      runner.hearts = Math.min(HEARTS, runner.hearts + ghostRes.resolution.damageDealt);
-      runner.alive = runner.hearts > 0;
-    }
+    damage = Math.min(1, damage + ghostRes.resolution.damageDealt);
     events.push(...ghostRes.resolution.events);
     for (const revTeam of ghostRes.resolution.revivedTeams) {
       revivedTeams.push(revTeam);

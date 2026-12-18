@@ -37,9 +37,13 @@ function getEffectiveObstacle(
 ): ObstacleKind | null {
   let actual = getObstacleAtBeat(seed, team, beat);
   if (actual === null && ghostHazards && beatOffset === 0) {
-    const incomingGhost = ghostHazards.find(
-      (h) => h.lane === team && h.liveAtMs <= elapsedMs + BEAT_MS,
-    );
+    let incomingGhost: PendingGhostHazard | undefined;
+    for (const h of ghostHazards) {
+      if (h.lane !== team || h.liveAtMs > elapsedMs + BEAT_MS) continue;
+      if (!incomingGhost || h.hazard === 'tram_rush' || (h.hazard === 'tram' && incomingGhost.hazard !== 'tram_rush')) {
+        incomingGhost = h;
+      }
+    }
     if (incomingGhost) {
       actual = hazardToWindowObstacle(incomingGhost.hazard);
     }
@@ -107,7 +111,7 @@ export function buildWindowView(params: {
         if (obs !== null) {
           upcoming.push({
             beatOffset: offset,
-            etaMs: offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+            etaMs: remainingThisBeatMs + offset * BEAT_MS,
             obstacle: obs,
           });
         }
@@ -138,8 +142,7 @@ export function buildWindowView(params: {
           );
           lanes[laneTeam].push({
             beatOffset: offset,
-            etaMs:
-              offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+            etaMs: remainingThisBeatMs + offset * BEAT_MS,
             hasObstacle: obs !== null,
           });
         }
@@ -164,8 +167,7 @@ export function buildWindowView(params: {
             kind: 'oracle',
             next: {
               beatOffset: offset,
-              etaMs:
-                offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+              etaMs: remainingThisBeatMs + offset * BEAT_MS,
               obstacle: obs,
             },
           };

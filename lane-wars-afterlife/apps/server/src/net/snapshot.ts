@@ -1,21 +1,44 @@
 import fs from 'node:fs/promises';
+import type { ActiveAuditState } from '../engine/audit.js';
 import type { PlayerState, RoomState } from '../engine/phases.js';
+
+interface SerializedAuditState extends Omit<ActiveAuditState, 'votes'> {
+  votes: Array<[string, string | null]>;
+}
 
 interface SerializedSnapshotFile {
   version: 1;
   savedAt: number;
-  state: Omit<RoomState, 'players'> & {
+  tokenSecret?: string;
+  state: Omit<RoomState, 'players' | 'activeAudit'> & {
     players: Array<[string, PlayerState]>;
+    activeAudit: SerializedAuditState | null;
   };
 }
 
-export async function saveRoomSnapshot(filePath: string, state: RoomState): Promise<void> {
+export interface LoadedSnapshot {
+  state: RoomState;
+  tokenSecret?: string;
+}
+
+export async function saveRoomSnapshot(
+  filePath: string,
+  state: RoomState,
+  tokenSecret?: string,
+): Promise<void> {
   const payload: SerializedSnapshotFile = {
     version: 1,
     savedAt: Date.now(),
+    tokenSecret,
     state: {
       ...state,
       players: Array.from(state.players.entries()),
+      activeAudit: state.activeAudit
+        ? {
+            ...state.activeAudit,
+            votes: Array.from(state.activeAudit.votes.entries()),
+          }
+        : null,
     },
   };
   const tmpPath = `${filePath}.tmp`;
@@ -23,7 +46,7 @@ export async function saveRoomSnapshot(filePath: string, state: RoomState): Prom
   await fs.rename(tmpPath, filePath);
 }
 
-export async function loadRoomSnapshot(filePath: string): Promise<RoomState | null> {
+export async function loadRoomSnapshot(filePath: string): Promise<LoadedSnapshot | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw) as SerializedSnapshotFile;
@@ -32,9 +55,21 @@ export async function loadRoomSnapshot(filePath: string): Promise<RoomState | nu
     for (const [id, player] of parsed.state.players) {
       players.set(id, { ...player, connected: false });
     }
+    const rawAudit = parsed.state.activeAudit;
+    const activeAudit: ActiveAuditState | null = rawAudit
+      ? {
+          ...rawAudit,
+          votes: new Map(Array.isArray(rawAudit.votes) ? rawAudit.votes : []),
+        }
+      : null;
+
     return {
-      ...parsed.state,
-      players,
+      tokenSecret: parsed.tokenSecret,
+      state: {
+        ...parsed.state,
+        players,
+        activeAudit,
+      },
     };
   } catch {
     return null;

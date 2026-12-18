@@ -476,6 +476,7 @@ export const HostCommandSchema = z.object({
     'skip_act',
     'force_audit',
     'end',
+    'reset',
     'add_bots',
     'kick',
     'mute',

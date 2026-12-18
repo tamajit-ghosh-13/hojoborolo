@@ -93,4 +93,61 @@ describe('beat resolution & scoring', () => {
     expect(res.state.runners.red.shield).toBe(0);
     expect(res.state.runners.red.hearts).toBe(HEARTS);
   });
+
+  it('caps heart loss at 1 and emits no death event when road and ghost tram hit on the same beat with 2 hearts', () => {
+    const rng = createRng(42);
+    let room = createRoomState(42, 'CAP1');
+    for (let i = 0; i < 6; i += 1) {
+      room = addPlayerToRoom(room, {
+        id: `p${i}`,
+        displayName: `Player${i}`,
+        token: `tok${i}`,
+        isBot: false,
+        nowMs: 0,
+      }).state;
+    }
+    room = startMatch(room, rng);
+
+    let hazardBeat = 2;
+    while (hazardBeat < 30) {
+      const obs = getObstacleAtBeat(room.seed, 'red', hazardBeat);
+      if (obs === 'barrier_jump' || obs === 'overhead_slide') break;
+      hazardBeat += 1;
+    }
+    const safeAction = getSafeActionForObstacle(getObstacleAtBeat(room.seed, 'red', hazardBeat));
+    const wrongAction = safeAction === 'jump' ? 'slide' : 'jump';
+
+    room = {
+      ...room,
+      phase: 'act2',
+      beat: hazardBeat,
+      elapsedMs: 10_000,
+      runners: {
+        ...room.runners,
+        red: { ...room.runners.red, hearts: 2 },
+      },
+      ghostHazards: [
+        {
+          id: 'h-tram',
+          lane: 'red',
+          hazard: 'tram',
+          placedAtMs: 9000,
+          liveAtMs: 9800,
+          isCombo: false,
+          contributors: ['p1'],
+        },
+      ],
+    };
+
+    const redPlayers = Array.from(room.players.values()).filter((p) => p.team === 'red');
+    for (const p of redPlayers) {
+      room = recordVote(room, p.id, hazardBeat, wrongAction, false);
+    }
+
+    const res = resolveBeat(room, rng);
+    expect(res.state.runners.red.hearts).toBe(1);
+    expect(res.state.runners.red.alive).toBe(true);
+    expect(res.state.runners.red.diedAtBeat).toBeNull();
+    expect(res.events.some((e) => e.t === 'death' && e.team === 'red')).toBe(false);
+  });
 });

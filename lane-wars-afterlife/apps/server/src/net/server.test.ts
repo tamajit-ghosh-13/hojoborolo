@@ -1,7 +1,15 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { ServerPlayMessage, ServerProjectorMessage } from '@lane-wars/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { openAudit, recordAuditVote } from '../engine/audit.js';
+import { addPlayerToRoom, createRoomState, startMatch } from '../engine/phases.js';
+import { createRng } from '../engine/rng.js';
+import { TokenAuthority } from './auth.js';
 import { startGameServer, type RunningGameServer } from './server.js';
+import { saveRoomSnapshot } from './snapshot.js';
 
 function waitForMessage<T>(ws: WebSocket, predicate: (msg: unknown) => boolean): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -122,8 +130,82 @@ describe('WebSocket end-to-end vertical slice', () => {
     expect(endMsg.totalPlayers).toBe(12);
     expect(revealMsg.leaderboard.length).toBeGreaterThan(0);
 
+    // Host reset returns all connected seats to lobby for round 2.
+    const lobbyResetPromise = waitForMessage<Extract<ServerPlayMessage, { t: 'snapshot' }>>(
+      reconnected,
+      (m) => (m as { t?: string; phase?: string }).t === 'snapshot' && (m as { phase?: string }).phase === 'lobby',
+    );
+    hostWs.send(JSON.stringify({ t: 'host_cmd', cmd: 'reset' }));
+    const resetSnap = await lobbyResetPromise;
+    expect(resetSnap.phase).toBe('lobby');
+    expect(resetSnap.score).toBe(0);
+
     for (const s of phoneSockets) s.close();
     hostWs.close();
     projWs.close();
+  });
+
+  it('restores activeAudit.votes Map and HMAC tokens seamlessly on --resume', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-resume-'));
+    const snapFile = path.join(tmpDir, 'snapshot.json');
+    try {
+      const auth = new TokenAuthority();
+      const rng = createRng(99);
+      let room = createRoomState(99, 'RSM1');
+      const token0 = auth.sign('p0', 'RSM1');
+      room = addPlayerToRoom(room, {
+        id: 'p0',
+        displayName: 'Alpha',
+        token: token0,
+        isBot: false,
+        nowMs: 0,
+      }).state;
+      room = addPlayerToRoom(room, {
+        id: 'p1',
+        displayName: 'Beta',
+        token: auth.sign('p1', 'RSM1'),
+        isBot: false,
+        nowMs: 0,
+      }).state;
+      room = addPlayerToRoom(room, {
+        id: 'p2',
+        displayName: 'Gamma',
+        token: auth.sign('p2', 'RSM1'),
+        isBot: false,
+        nowMs: 0,
+      }).state;
+      room = addPlayerToRoom(room, {
+        id: 'p3',
+        displayName: 'Delta',
+        token: auth.sign('p3', 'RSM1'),
+        isBot: false,
+        nowMs: 0,
+      }).state;
+      room = startMatch(room, rng);
+      room = { ...room, phase: 'act2' };
+      room = openAudit(room);
+      const p0Team = room.players.get('p0')!.team;
+      const teammate = Array.from(room.players.values()).find((p) => p.team === p0Team && p.id !== 'p0')!;
+      room = recordAuditVote(room, 'p0', room.activeAudit!.auditId, teammate.id);
+
+      await saveRoomSnapshot(snapFile, room, auth.exportSecret());
+
+      running = await startGameServer({ port: 0, hostKey: 'testkey', resumePath: snapFile });
+      expect(running.roomCode).toBe('RSM1');
+
+      const ws = new WebSocket(`ws://127.0.0.1:${running.port}/play`);
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ t: 'join', code: 'RSM1', nick: 'Ignored', token: token0 }));
+      });
+
+      const snap = await waitForMessage<Extract<ServerPlayMessage, { t: 'snapshot' }>>(
+        ws,
+        (m) => (m as { t?: string }).t === 'snapshot',
+      );
+      expect(snap.activeAudit?.myTargetId).toBe(teammate.id);
+      ws.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -15,7 +15,6 @@ import {
   type TeamId,
 } from '@lane-wars/shared';
 import { buildProjectorAuditPanel, getAuditCandidatesForTeam } from '../engine/audit.js';
-import { computeTeamVotePercentages } from '../engine/beat.js';
 import { getComboHintLane, isPlayerGhost } from '../engine/ghosts.js';
 import { buildLeaderboard, type RoomState } from '../engine/phases.js';
 import { getObstacleAtBeat } from '../engine/road.js';
@@ -24,30 +23,109 @@ import { buildWindowView } from '../engine/windows.js';
 export type SnapshotPayload = SnapshotMessage;
 export type ProjectorFramePayload = Extract<ServerProjectorMessage, { t: 'frame' }>;
 
-export interface SharedTickCache {
+export interface PhoneTickCache {
   beatProgress: number;
   teamVotes: Record<TeamId, Record<ActionType, number>>;
+}
+
+export interface SharedTickCache extends PhoneTickCache {
   ticker: LeaderboardEntry[];
   teamCounts: Record<TeamId, number>;
+  ghostCounts: Record<TeamId, number>;
+}
+
+function emptyVotes(): Record<ActionType, number> {
+  return { jump: 0, slide: 0, hold: 0, dash: 0, collect: 0 };
 }
 
 /**
- * Pre-computes shared per-tick structures once per tick so serializing 100 phones
- * never repeats team tallying or leaderboard sorting.
+ * Computes vote percentages for all three teams in a single O(N) pass with no leaderboard sort.
+ * Used for per-vote snapshot replies so incoming votes never trigger O(N log N) sorts.
+ */
+export function buildPhoneTickCache(state: RoomState): PhoneTickCache {
+  const beatProgress = Math.min(1, Math.max(0, state.beatElapsedMs / BEAT_MS));
+  const counts: Record<TeamId, Record<ActionType, number>> = {
+    red: emptyVotes(),
+    blue: emptyVotes(),
+    green: emptyVotes(),
+  };
+  const totals: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+
+  for (const player of state.players.values()) {
+    if (player.isFreeGhost) continue;
+    if (player.currentVoteBeat === state.beat && player.currentVote !== null) {
+      counts[player.team][player.currentVote] += 1;
+      totals[player.team] += 1;
+    }
+  }
+
+  const teamVotes: Record<TeamId, Record<ActionType, number>> = {
+    red: emptyVotes(),
+    blue: emptyVotes(),
+    green: emptyVotes(),
+  };
+  for (const team of TEAM_ORDER) {
+    const total = totals[team];
+    if (total === 0) continue;
+    const c = counts[team];
+    teamVotes[team] = {
+      jump: Math.round((c.jump / total) * 100),
+      slide: Math.round((c.slide / total) * 100),
+      hold: Math.round((c.hold / total) * 100),
+      dash: Math.round((c.dash / total) * 100),
+      collect: Math.round((c.collect / total) * 100),
+    };
+  }
+
+  return { beatProgress, teamVotes };
+}
+
+/**
+ * Pre-computes shared per-tick structures once per tick in a single player pass
+ * plus one leaderboard sort for projector/broadcast ticks.
  */
 export function buildSharedTickCache(state: RoomState): SharedTickCache {
   const beatProgress = Math.min(1, Math.max(0, state.beatElapsedMs / BEAT_MS));
-  const teamVotes: Record<TeamId, Record<ActionType, number>> = {
-    red: computeTeamVotePercentages(state.players, 'red', state.beat),
-    blue: computeTeamVotePercentages(state.players, 'blue', state.beat),
-    green: computeTeamVotePercentages(state.players, 'green', state.beat),
+  const counts: Record<TeamId, Record<ActionType, number>> = {
+    red: emptyVotes(),
+    blue: emptyVotes(),
+    green: emptyVotes(),
   };
+  const totals: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
   const teamCounts: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+  const ghostCounts: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+
   for (const player of state.players.values()) {
     teamCounts[player.team] += 1;
+    if (player.isFreeGhost || !state.runners[player.team].alive) {
+      ghostCounts[player.team] += 1;
+    }
+    if (!player.isFreeGhost && player.currentVoteBeat === state.beat && player.currentVote !== null) {
+      counts[player.team][player.currentVote] += 1;
+      totals[player.team] += 1;
+    }
   }
+
+  const teamVotes: Record<TeamId, Record<ActionType, number>> = {
+    red: emptyVotes(),
+    blue: emptyVotes(),
+    green: emptyVotes(),
+  };
+  for (const team of TEAM_ORDER) {
+    const total = totals[team];
+    if (total === 0) continue;
+    const c = counts[team];
+    teamVotes[team] = {
+      jump: Math.round((c.jump / total) * 100),
+      slide: Math.round((c.slide / total) * 100),
+      hold: Math.round((c.hold / total) * 100),
+      dash: Math.round((c.dash / total) * 100),
+      collect: Math.round((c.collect / total) * 100),
+    };
+  }
+
   const ticker = buildLeaderboard(state.players).slice(0, 5);
-  return { beatProgress, teamVotes, ticker, teamCounts };
+  return { beatProgress, teamVotes, ticker, teamCounts, ghostCounts };
 }
 
 /**
@@ -58,13 +136,13 @@ export function serializePhone(
   state: RoomState,
   playerId: string,
   serverTime: number,
-  shared?: SharedTickCache,
+  shared?: PhoneTickCache | SharedTickCache,
   includeAuditCandidates = false,
 ): SnapshotPayload | null {
   const player = state.players.get(playerId);
   if (!player) return null;
 
-  const cache = shared ?? buildSharedTickCache(state);
+  const cache = shared ?? buildPhoneTickCache(state);
   const runner = state.runners[player.team];
   const windowView = buildWindowView({
     seed: state.seed,
@@ -210,13 +288,6 @@ export function serializeProjector(
     }
   }
 
-  const ghostCounts: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
-  for (const player of state.players.values()) {
-    if (player.isFreeGhost || !state.runners[player.team].alive) {
-      ghostCounts[player.team] += 1;
-    }
-  }
-
   const hauntHazards: ProjectorGhostHazard[] = state.ghostHazards.map((h) => ({
     id: h.id,
     lane: h.lane,
@@ -237,7 +308,7 @@ export function serializeProjector(
     joinUrl,
     playerCount: state.players.size,
     teamCounts: cache.teamCounts,
-    ghostCounts,
+    ghostCounts: cache.ghostCounts,
     mute: state.mute,
     reduceMotion: state.reduceMotion,
     runners,

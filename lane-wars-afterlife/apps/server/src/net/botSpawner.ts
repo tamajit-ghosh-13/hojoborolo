@@ -44,7 +44,7 @@ function chooseActionFromSnapshot(snap: Extract<ServerPlayMessage, { t: 'snapsho
 }
 
 export class LocalBotManager {
-  private readonly sockets: WebSocket[] = [];
+  private readonly sockets = new Set<WebSocket>();
   private counter = 0;
 
   spawn(count: number, port: number, roomCode: string): void {
@@ -53,7 +53,10 @@ export class LocalBotManager {
       const botIndex = this.counter;
       const nick = `${BOT_NAMES[botIndex % BOT_NAMES.length]}_${botIndex}`;
       const ws = new WebSocket(`ws://127.0.0.1:${port}/play`);
-      this.sockets.push(ws);
+      this.sockets.add(ws);
+      ws.on('close', () => {
+        this.sockets.delete(ws);
+      });
 
       let lastVotedBeat = -1;
       let lastAuditId = -1;
@@ -134,6 +137,6 @@ export class LocalBotManager {
         ws.close();
       }
     }
-    this.sockets.length = 0;
+    this.sockets.clear();
   }
 }

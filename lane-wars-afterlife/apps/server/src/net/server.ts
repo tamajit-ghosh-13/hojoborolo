@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   ClientPlayMessageSchema,
@@ -32,6 +32,7 @@ import {
   endMatch,
   generateRoomCode,
   removePlayerFromRoom,
+  resetRoomForNewMatch,
   skipCurrentAct,
   startMatch,
   stepSimulation,
@@ -49,6 +50,30 @@ import {
   serializeProjector,
 } from './serializers.js';
 import { loadRoomSnapshot, saveRoomSnapshot } from './snapshot.js';
+
+const MAX_PLAY_WS_PAYLOAD_BYTES = 8192;
+const MAX_HOST_WS_PAYLOAD_BYTES = 8192;
+const MAX_PROJECTOR_WS_PAYLOAD_BYTES = 1024;
+const MAX_WS_BUFFERED_BYTES = 65_536;
+const UNJOINED_SOCKET_TIMEOUT_MS = 10_000;
+const AUDIT_PROJECTOR_THROTTLE_MS = 150;
+const TICK_WINDOW_SAMPLES = 200;
+
+function isLoopbackAddress(remoteAddress: string | undefined): boolean {
+  if (!remoteAddress) return false;
+  return (
+    remoteAddress === '127.0.0.1' ||
+    remoteAddress === '::1' ||
+    remoteAddress === '::ffff:127.0.0.1'
+  );
+}
+
+function keysMatchTimingSafe(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 interface PlayClientMeta {
   ws: WebSocket;
@@ -94,7 +119,11 @@ function serveStaticDir(
   }
 
   const ext = path.extname(targetFile);
-  res.writeHead(200, { 'content-type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+  const isImmutableAsset = reqPath.startsWith('/assets/') && ext !== '.html';
+  res.writeHead(200, {
+    'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    'cache-control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-store',
+  });
   fs.createReadStream(targetFile).pipe(res);
 }
 
@@ -118,15 +147,15 @@ export interface RunningGameServer {
 
 export async function startGameServer(options: GameServerOptions = {}): Promise<RunningGameServer> {
   const port = options.port ?? Number(process.env.PORT ?? 3000);
-  const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
+  const initialSeed = options.seed ?? Math.floor(Math.random() * 1_000_000);
   const hostKey = options.hostKey ?? process.env.HOST_KEY ?? generateHostKey();
   const useLan = options.useLan ?? false;
   const snapshotPath = options.resumePath ?? path.resolve(process.cwd(), 'snapshot.json');
 
-  const rng: SeededRng = createRng(seed);
   const restored = options.resumePath ? await loadRoomSnapshot(snapshotPath) : null;
-  let room: RoomState = restored ?? createRoomState(seed, generateRoomCode(rng));
-  const auth = new TokenAuthority();
+  let rng: SeededRng = createRng(restored?.state.seed ?? initialSeed);
+  let room: RoomState = restored?.state ?? createRoomState(initialSeed, generateRoomCode(rng));
+  const auth = new TokenAuthority(process.env.TOKEN_SECRET ?? restored?.tokenSecret);
   const rootDir = findWorkspaceRoot();
   const phoneDist = path.join(rootDir, 'apps/phone/dist');
   const projectorDist = path.join(rootDir, 'apps/projector/dist');
@@ -136,14 +165,30 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   const playerSockets = new Map<string, WebSocket>();
   const projectorClients = new Set<WebSocket>();
   const hostClients = new Set<WebSocket>();
-  const tickDurations: number[] = [];
+  const hostAuthFailures = new Map<string, RateBucket>();
+  const tickDurations = new Float64Array(TICK_WINDOW_SAMPLES);
+  let tickSampleCount = 0;
+  let tickWriteIdx = 0;
   let invalidMessages = 0;
   let lastProjectorBytes = 0;
   let maxProjectorBytes = 0;
+  let lastAuditProjectorPushMs = 0;
 
-  const wssPlay = new WebSocketServer({ noServer: true, perMessageDeflate: false });
-  const wssProjector = new WebSocketServer({ noServer: true, perMessageDeflate: false });
-  const wssHost = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const wssPlay = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: MAX_PLAY_WS_PAYLOAD_BYTES,
+  });
+  const wssProjector = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: MAX_PROJECTOR_WS_PAYLOAD_BYTES,
+  });
+  const wssHost = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: MAX_HOST_WS_PAYLOAD_BYTES,
+  });
 
   let actualPort = port;
   const getJoinUrl = (): string => resolveJoinUrl(actualPort, room.roomCode, useLan);
@@ -159,6 +204,12 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     }
 
     if (pathname === '/api/metrics') {
+      const providedKey = reqUrl.searchParams.get('key');
+      if (!isLoopbackAddress(req.socket.remoteAddress) && !keysMatchTimingSafe(providedKey, hostKey)) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
       let ghosts = 0;
       for (const p of room.players.values()) {
         if (isPlayerGhost(p, room)) ghosts += 1;
@@ -207,15 +258,21 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     serveStaticDir(phoneDist, pathname, res, 5173);
   });
 
-  function sendJson(ws: WebSocket, payload: unknown): void {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
+  function sendJson(ws: WebSocket, payload: unknown, skipIfBackpressured = false): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (skipIfBackpressured && ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
+    ws.send(JSON.stringify(payload));
+  }
+
+  function recordTickDuration(ms: number): void {
+    tickDurations[tickWriteIdx] = ms;
+    tickWriteIdx = (tickWriteIdx + 1) % TICK_WINDOW_SAMPLES;
+    if (tickSampleCount < TICK_WINDOW_SAMPLES) tickSampleCount += 1;
   }
 
   function computeTickP95(): number {
-    if (tickDurations.length === 0) return 0;
-    const sorted = [...tickDurations].sort((a, b) => a - b);
+    if (tickSampleCount === 0) return 0;
+    const sorted = Array.from(tickDurations.subarray(0, tickSampleCount)).sort((a, b) => a - b);
     return Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!.toFixed(2));
   }
 
@@ -227,7 +284,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     lastProjectorBytes = bytes;
     if (bytes > maxProjectorBytes) maxProjectorBytes = bytes;
     for (const ws of projectorClients) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(raw);
+      if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_WS_BUFFERED_BYTES) {
+        ws.send(raw);
+      }
     }
   }
 
@@ -244,9 +303,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     const shared = buildSharedTickCache(room);
     for (const [playerId, ws] of playerSockets) {
       const snap = serializePhone(room, playerId, now, shared, includeAuditCandidates);
-      if (snap) sendJson(ws, snap);
+      if (snap) sendJson(ws, snap, !includeAuditCandidates);
       const ghost = serializeGhostState(room, playerId);
-      if (ghost) sendJson(ws, ghost);
+      if (ghost) sendJson(ws, ghost, !includeAuditCandidates);
     }
   }
 
@@ -334,8 +393,9 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     }
   }
 
-  wssPlay.on('connection', (ws) => {
+  wssPlay.on('connection', (ws, req) => {
     const nowInit = Date.now();
+    const remoteIp = req.socket.remoteAddress;
     const meta: PlayClientMeta = {
       ws,
       playerId: null,
@@ -343,6 +403,13 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
       hauntRate: createRateBucket(nowInit),
     };
     playClients.set(ws, meta);
+
+    const joinTimeout = setTimeout(() => {
+      if (!meta.playerId && ws.readyState === WebSocket.OPEN) {
+        sendJson(ws, { t: 'error', code: 'JOIN_TIMEOUT', msg: 'Did not join room in time.' });
+        ws.close(4001, 'Join timeout');
+      }
+    }, UNJOINED_SOCKET_TIMEOUT_MS);
 
     ws.on('message', (data) => {
       const now = Date.now();
@@ -378,6 +445,10 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             const verified = auth.verify(msg.token, room.roomCode);
             if (verified && room.players.has(verified.playerId)) {
               const existing = room.players.get(verified.playerId)!;
+              const prevSock = playerSockets.get(existing.id);
+              if (prevSock && prevSock !== ws && prevSock.readyState === WebSocket.OPEN) {
+                prevSock.close(4000, 'Replaced by newer session');
+              }
               existing.connected = true;
               existing.lastSeenAt = now;
               meta.playerId = existing.id;
@@ -438,7 +509,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
             id: playerId,
             displayName,
             token,
-            isBot: Boolean(msg.isBot),
+            isBot: Boolean(msg.isBot) && isLoopbackAddress(remoteIp),
             nowMs: now,
           });
           room = added.state;
@@ -476,7 +547,10 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           room = recordAuditVote(room, meta.playerId, msg.auditId, msg.targetId);
           const snap = serializePhone(room, meta.playerId, now);
           if (snap) sendJson(ws, snap);
-          broadcastProjector();
+          if (now - lastAuditProjectorPushMs >= AUDIT_PROJECTOR_THROTTLE_MS) {
+            lastAuditProjectorPushMs = now;
+            broadcastProjector();
+          }
           return;
         }
 
@@ -567,6 +641,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     });
 
     ws.on('close', () => {
+      clearTimeout(joinTimeout);
       playClients.delete(ws);
       if (meta.playerId && playerSockets.get(meta.playerId) === ws) {
         playerSockets.delete(meta.playerId);
@@ -651,11 +726,23 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           broadcastProjector();
           broadcastHost();
           return;
-        case 'add_bots':
-          if (options.spawnBotSwarm) {
-            options.spawnBotSwarm(cmd.count ?? 10, actualPort, room.roomCode);
+        case 'reset': {
+          const nextSeed = Math.floor(Math.random() * 1_000_000);
+          rng = createRng(nextSeed);
+          room = resetRoomForNewMatch(room, nextSeed);
+          broadcastAllPhonesSnapshot();
+          broadcastProjector();
+          broadcastHost();
+          return;
+        }
+        case 'add_bots': {
+          const remainingCapacity = Math.max(0, MAX_PLAYERS - room.players.size);
+          const spawnCount = Math.min(cmd.count ?? 10, remainingCapacity);
+          if (options.spawnBotSwarm && spawnCount > 0) {
+            options.spawnBotSwarm(spawnCount, actualPort, room.roomCode);
           }
           return;
+        }
         case 'kick':
           if (cmd.playerId) {
             const sock = playerSockets.get(cmd.playerId);
@@ -689,12 +776,29 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   server.on('upgrade', (req, socket, head) => {
     const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     if (reqUrl.pathname === '/play') {
+      if (wssPlay.clients.size >= MAX_PLAYERS + 25) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wssPlay.handleUpgrade(req, socket, head, (ws) => wssPlay.emit('connection', ws, req));
     } else if (reqUrl.pathname === '/projector') {
       wssProjector.handleUpgrade(req, socket, head, (ws) => wssProjector.emit('connection', ws, req));
     } else if (reqUrl.pathname === '/host') {
+      const ip = req.socket.remoteAddress ?? 'unknown';
+      const now = Date.now();
+      let bucket = hostAuthFailures.get(ip);
+      if (!bucket) {
+        bucket = createRateBucket(now);
+        hostAuthFailures.set(ip, bucket);
+      }
       const providedKey = reqUrl.searchParams.get('key');
-      if (providedKey !== hostKey) {
+      if (!keysMatchTimingSafe(providedKey, hostKey)) {
+        if (!allowMessage(bucket, now, 5)) {
+          socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+          socket.destroy();
+          return;
+        }
         socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
         socket.destroy();
         return;
@@ -771,8 +875,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     }
 
     const elapsedTick = performance.now() - t0;
-    tickDurations.push(elapsedTick);
-    if (tickDurations.length > 200) tickDurations.shift();
+    recordTickDuration(elapsedTick);
   }, TICK_MS);
 
   const heartbeatTimer = setInterval(() => {
@@ -788,7 +891,8 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   }, HEARTBEAT_S * 1000);
 
   const snapshotTimer = setInterval(() => {
-    void saveRoomSnapshot(snapshotPath, room).catch(() => undefined);
+    if (room.players.size === 0 && room.phase === 'lobby') return;
+    void saveRoomSnapshot(snapshotPath, room, auth.exportSecret()).catch(() => undefined);
   }, SNAPSHOT_SAVE_S * 1000);
 
   await new Promise<void>((resolve) => {

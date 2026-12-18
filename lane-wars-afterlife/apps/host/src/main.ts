@@ -10,6 +10,7 @@ const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
 const btnSkip = document.getElementById('btn-skip') as HTMLButtonElement;
 const btnAudit = document.getElementById('btn-audit') as HTMLButtonElement;
 const btnEnd = document.getElementById('btn-end') as HTMLButtonElement;
+const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
 const btnBots = document.getElementById('btn-bots') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
 const btnMotion = document.getElementById('btn-motion') as HTMLButtonElement;
@@ -38,6 +39,7 @@ function renderHostState(state: HostStateMessage): void {
   btnSkip.disabled = state.phase === 'lobby' || state.phase === 'epilogue';
   btnAudit.disabled = state.phase !== 'act1' && state.phase !== 'act2' && state.phase !== 'act3';
   btnEnd.disabled = state.phase === 'epilogue';
+  btnReset.disabled = state.phase === 'lobby';
   btnMute.textContent = `Mute: ${state.mute ? 'ON' : 'OFF'}`;
   btnMotion.textContent = `Reduce Motion: ${state.reduceMotion ? 'ON' : 'OFF'}`;
 
@@ -118,6 +120,7 @@ btnPause.addEventListener('click', () => {
 btnSkip.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'skip_act' }));
 btnAudit.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'force_audit' }));
 btnEnd.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'end' }));
+btnReset.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'reset' }));
 btnBots.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'add_bots', count: 10 }));
 btnMute.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'mute' }));
 btnMotion.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'reduce_motion' }));
