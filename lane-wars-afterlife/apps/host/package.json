@@ -1,0 +1,14 @@
+{
+  "name": "@lane-wars/host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5175 --host",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@lane-wars/shared": "workspace:*"
+  }
+}

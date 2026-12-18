@@ -1,0 +1,107 @@
+import type { ActionType, ServerPlayMessage } from '@lane-wars/shared';
+import { WebSocket } from 'ws';
+
+const BOT_NAMES = [
+  'Babu', 'Mishti', 'Fuchka', 'Tram9', 'Roshogolla',
+  'Chai', 'Howrah', 'Pujo', 'Kathi', 'Metro',
+  'Dada', 'Shonar', 'Adda', 'Biryani', 'Luchi',
+  'Sondesh', 'Tolly', 'Ganga', 'Maidan', 'Rikshaw',
+];
+
+function chooseActionFromSnapshot(snap: Extract<ServerPlayMessage, { t: 'snapshot' }>, idx: number): ActionType | null {
+  if (idx % 5 === 0 && Math.random() < 0.45) {
+    return null;
+  }
+  const win = snap.window;
+  let safe: ActionType = 'hold';
+
+  if (win.kind === 'eyes') {
+    const first = win.upcoming.find((u) => u.beatOffset === 0);
+    if (first?.obstacle === 'barrier_jump') safe = 'jump';
+    else if (first?.obstacle === 'overhead_slide') safe = 'slide';
+    else if (first?.obstacle === 'coin_line') safe = 'collect';
+  } else if (win.kind === 'oracle') {
+    const next = win.next;
+    if (next && next.beatOffset === 0) {
+      if (next.obstacle === 'barrier_jump') safe = 'jump';
+      else if (next.obstacle === 'overhead_slide') safe = 'slide';
+      else if (next.obstacle === 'coin_line') safe = 'collect';
+    }
+  } else if (win.kind === 'scout') {
+    const cur = win.lanes[snap.team]?.[0];
+    if (cur?.hasObstacle) safe = Math.random() < 0.5 ? 'jump' : 'slide';
+  } else if (win.impactCue) {
+    safe = 'dash';
+  }
+
+  if (snap.role === 'defector' && Math.random() < 0.6) {
+    return safe === 'jump' ? 'slide' : 'jump';
+  }
+  if (Math.random() < 0.1) {
+    return Math.random() < 0.5 ? 'jump' : 'slide';
+  }
+  return safe;
+}
+
+export class LocalBotManager {
+  private readonly sockets: WebSocket[] = [];
+  private counter = 0;
+
+  spawn(count: number, port: number, roomCode: string): void {
+    for (let i = 0; i < count; i += 1) {
+      this.counter += 1;
+      const botIndex = this.counter;
+      const nick = `${BOT_NAMES[botIndex % BOT_NAMES.length]}_${botIndex}`;
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/play`);
+      this.sockets.push(ws);
+
+      let lastVotedBeat = -1;
+
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ t: 'join', code: roomCode, nick, isBot: true }));
+      });
+
+      ws.on('message', (raw) => {
+        let msg: ServerPlayMessage;
+        try {
+          msg = JSON.parse(raw.toString('utf8')) as ServerPlayMessage;
+        } catch {
+          return;
+        }
+        if (msg.t === 'snapshot' && msg.phase === 'act1' && !msg.paused && msg.alive) {
+          if (msg.beat === lastVotedBeat) return;
+          lastVotedBeat = msg.beat;
+          const action = chooseActionFromSnapshot(msg, botIndex);
+          if (action) {
+            const delay = 120 + Math.floor(Math.random() * 450);
+            setTimeout(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    t: 'vote',
+                    beat: msg.beat,
+                    action,
+                    double: msg.chips > 0 && Math.random() < 0.15,
+                  }),
+                );
+              }
+            }, delay);
+          }
+        }
+      });
+
+      ws.on('error', () => {
+        // Ignore transient bot socket close errors during teardown.
+      });
+    }
+  }
+
+  closeAll(): void {
+    for (const ws of this.sockets) {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    }
+    this.sockets.length = 0;
+  }
+}

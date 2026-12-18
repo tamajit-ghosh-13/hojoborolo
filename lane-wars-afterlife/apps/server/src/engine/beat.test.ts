@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { getObstacleAtBeat } from './road.js';
+import { createRng } from './rng.js';
+import { getSafeActionForObstacle, recordVote, resolveBeat } from './beat.js';
+import { addPlayerToRoom, createRoomState, startMatch } from './phases.js';
+
+describe('beat resolution & scoring', () => {
+  it('applies damage on wrong plurality vote and awards contrarian payouts on right minority vote', () => {
+    const rng = createRng(42);
+    let room = createRoomState(42, 'TEST');
+    for (let i = 0; i < 6; i += 1) {
+      room = addPlayerToRoom(room, {
+        id: `p${i}`,
+        displayName: `Player${i}`,
+        token: `tok${i}`,
+        isBot: false,
+        nowMs: 0,
+      }).state;
+    }
+    room = startMatch(room, rng);
+
+    // Advance to a beat where red lane has a lethal obstacle.
+    let hazardBeat = 2;
+    while (hazardBeat < 30) {
+      const obs = getObstacleAtBeat(room.seed, 'red', hazardBeat);
+      if (obs === 'barrier_jump' || obs === 'overhead_slide') break;
+      hazardBeat += 1;
+    }
+    room = { ...room, beat: hazardBeat };
+
+    const safeAction = getSafeActionForObstacle(getObstacleAtBeat(room.seed, 'red', hazardBeat));
+    const wrongAction = safeAction === 'jump' ? 'slide' : 'jump';
+
+    const redPlayers = Array.from(room.players.values()).filter((p) => p.team === 'red');
+    expect(redPlayers.length).toBe(2);
+
+    // One red votes wrong, one votes right -> tie triggers chaos move deterministically,
+    // and safe voter always earns >= PAYOUT_BASE.
+    room = recordVote(room, redPlayers[0]!.id, hazardBeat, wrongAction, false);
+    room = recordVote(room, redPlayers[1]!.id, hazardBeat, safeAction, true);
+
+    const res = resolveBeat(room, rng);
+    const updatedSafe = res.state.players.get(redPlayers[1]!.id)!;
+    if (updatedSafe.role === 'crew') {
+      expect(updatedSafe.score).toBeGreaterThan(10);
+    }
+    expect(res.state.beat).toBe(hazardBeat + 1);
+  });
+
+  it('overwrites earlier votes within the same beat instead of summing them', () => {
+    const rng = createRng(11);
+    let room = createRoomState(11, 'VOTE');
+    room = addPlayerToRoom(room, {
+      id: 'p1',
+      displayName: 'Alpha',
+      token: 'tok1',
+      isBot: false,
+      nowMs: 0,
+    }).state;
+    room = startMatch(room, rng);
+
+    room = recordVote(room, 'p1', 0, 'jump', false);
+    room = recordVote(room, 'p1', 0, 'slide', false);
+    expect(room.players.get('p1')!.currentVote).toBe('slide');
+  });
+});

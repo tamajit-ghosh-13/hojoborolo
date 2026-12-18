@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lane Wars — Host Panel</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="host-shell">
+      <header class="host-header">
+        <div>
+          <h1>LANE WARS: HOST PANEL</h1>
+          <p id="host-meta" class="muted">Connecting…</p>
+        </div>
+        <div id="host-stats" class="stats-pill">Tick p95: 0 ms</div>
+      </header>
+
+      <section id="key-gate" class="panel hidden">
+        <form id="key-form" class="key-form">
+          <label>Host Key (printed in server terminal)</label>
+          <input id="input-key" type="text" placeholder="Enter host key" required />
+          <button type="submit">Connect</button>
+        </form>
+      </section>
+
+      <section id="controls-panel" class="panel">
+        <div class="btn-row">
+          <button id="btn-start" type="button" class="primary">Start Match</button>
+          <button id="btn-pause" type="button">Pause</button>
+          <button id="btn-end" type="button" class="danger">End / Reveal</button>
+          <button id="btn-bots" type="button">Add 10 Bots</button>
+          <button id="btn-mute" type="button">Mute: OFF</button>
+          <button id="btn-motion" type="button">Reduce Motion: OFF</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Runners</h2>
+        <div id="runners-grid" class="runners-grid"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Roster (<span id="roster-count">0</span>)</h2>
+        <div id="roster-list" class="roster-list"></div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

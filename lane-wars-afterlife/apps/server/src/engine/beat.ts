@@ -1,0 +1,394 @@
+import {
+  BEAT_MS,
+  CHIP_EARN_EVERY_BEATS,
+  CHIPS_MAX,
+  COIN_BONUS,
+  DASH_CHARGES_MAX,
+  DASH_REGEN_BEATS,
+  DEFECTOR_HEART_LOSS_BONUS,
+  DEFECTOR_MISLEAD_BONUS,
+  PAYOUT_BASE,
+  PAYOUT_BEAT_MAX,
+  PAYOUT_CAP,
+  SURVIVAL_BONUS_PER_BEAT,
+  TEAM_ORDER,
+  type ActionType,
+  type ObstacleKind,
+  type RunnerAnimState,
+  type TeamId,
+} from '@lane-wars/shared';
+import { getObstacleAtBeat, getSpeedAtBeat } from './road.js';
+import type { SeededRng } from './rng.js';
+import type { GameEvent, PlayerState, RoomState, TeamRunnerState } from './phases.js';
+
+export const ACTIONS: readonly ActionType[] = ['jump', 'slide', 'hold', 'dash', 'collect'];
+
+export interface BeatPlayerOutcome {
+  playerId: string;
+  scoreDelta: number;
+  action: ActionType;
+  safeAction: ActionType;
+  damage: number;
+  chaos: boolean;
+}
+
+export interface BeatResolutionResult {
+  state: RoomState;
+  events: GameEvent[];
+  playerOutcomes: BeatPlayerOutcome[];
+}
+
+export function getSafeActionForObstacle(obstacle: ObstacleKind | null): ActionType {
+  switch (obstacle) {
+    case 'barrier_jump':
+      return 'jump';
+    case 'overhead_slide':
+      return 'slide';
+    case 'coin_line':
+      return 'collect';
+    case null:
+      return 'hold';
+    default: {
+      const _exhaustive: never = obstacle;
+      return _exhaustive;
+    }
+  }
+}
+
+export function isActionSafeForObstacle(
+  action: ActionType,
+  obstacle: ObstacleKind | null,
+  dashCharges: number,
+): boolean {
+  if (obstacle === null || obstacle === 'coin_line') {
+    return true;
+  }
+  if (action === 'dash' && dashCharges > 0) {
+    return true;
+  }
+  if (obstacle === 'barrier_jump') {
+    return action === 'jump';
+  }
+  if (obstacle === 'overhead_slide') {
+    return action === 'slide';
+  }
+  return false;
+}
+
+function actionToAnimState(action: ActionType, damaged: boolean, alive: boolean): RunnerAnimState {
+  if (!alive) return 'dead';
+  if (damaged) return 'stagger';
+  switch (action) {
+    case 'jump':
+      return 'jump';
+    case 'slide':
+      return 'slide';
+    case 'dash':
+      return 'dash';
+    case 'collect':
+      return 'collect';
+    case 'hold':
+      return 'run';
+    default: {
+      const _exhaustive: never = action;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Computes normalized integer vote percentages (0..100) for a team in the current beat.
+ */
+export function computeTeamVotePercentages(
+  players: ReadonlyMap<string, PlayerState>,
+  team: TeamId,
+  beat: number,
+): Record<ActionType, number> {
+  const counts: Record<ActionType, number> = {
+    jump: 0,
+    slide: 0,
+    hold: 0,
+    dash: 0,
+    collect: 0,
+  };
+  let total = 0;
+
+  for (const player of players.values()) {
+    if (player.team !== team) continue;
+    if (player.currentVoteBeat === beat && player.currentVote !== null) {
+      counts[player.currentVote] += 1;
+      total += 1;
+    }
+  }
+
+  if (total === 0) {
+    return counts;
+  }
+
+  return {
+    jump: Math.round((counts.jump / total) * 100),
+    slide: Math.round((counts.slide / total) * 100),
+    hold: Math.round((counts.hold / total) * 100),
+    dash: Math.round((counts.dash / total) * 100),
+    collect: Math.round((counts.collect / total) * 100),
+  };
+}
+
+/**
+ * Records or overwrites a player's vote for the current beat.
+ * Enforces one vote per beat (last wins) and double-down Nerve chip spend.
+ */
+export function recordVote(
+  state: RoomState,
+  playerId: string,
+  beat: number,
+  action: ActionType,
+  wantDouble: boolean,
+): RoomState {
+  if (state.phase !== 'act1' || state.paused || beat !== state.beat) {
+    return state;
+  }
+
+  const existing = state.players.get(playerId);
+  if (!existing) return state;
+
+  const runner = state.runners[existing.team];
+  if (!runner.alive) return state;
+
+  const isAlreadyDoubleThisBeat = existing.currentVoteBeat === beat && existing.currentDouble;
+  let nextChips = existing.chips;
+  let nextDouble = isAlreadyDoubleThisBeat;
+
+  if (wantDouble && !isAlreadyDoubleThisBeat && nextChips > 0) {
+    nextChips -= 1;
+    nextDouble = true;
+  } else if (!wantDouble && isAlreadyDoubleThisBeat) {
+    nextChips += 1;
+    nextDouble = false;
+  }
+
+  const nextPlayers = new Map(state.players);
+  nextPlayers.set(playerId, {
+    ...existing,
+    chips: nextChips,
+    currentVote: action,
+    currentVoteBeat: beat,
+    currentDouble: nextDouble,
+  });
+
+  return {
+    ...state,
+    players: nextPlayers,
+  };
+}
+
+/**
+ * Resolves the current beat across all living teams: tallies pluralities,
+ * breaks ties with the seeded PRNG, updates runner hearts/distance, and
+ * scores Crew (contrarian payouts) and Defectors.
+ */
+export function resolveBeat(state: RoomState, rng: SeededRng): BeatResolutionResult {
+  if (state.phase !== 'act1') {
+    return { state, events: [], playerOutcomes: [] };
+  }
+
+  const nextRunners: Record<TeamId, TeamRunnerState> = {
+    red: { ...state.runners.red },
+    blue: { ...state.runners.blue },
+    green: { ...state.runners.green },
+  };
+  const nextPlayers = new Map<string, PlayerState>();
+  for (const [id, p] of state.players) {
+    nextPlayers.set(id, { ...p });
+  }
+
+  const events: GameEvent[] = [];
+  const playerOutcomes: BeatPlayerOutcome[] = [];
+  const speed = getSpeedAtBeat(state.beat);
+  const beatDistance = speed * (BEAT_MS / 1000) * 10;
+  let nextOverlay = state.overlay;
+
+  for (const team of TEAM_ORDER) {
+    const runner = nextRunners[team];
+    if (!runner.alive) {
+      continue;
+    }
+
+    const obstacle = getObstacleAtBeat(state.seed, team, state.beat);
+    const safeAction = getSafeActionForObstacle(obstacle);
+
+    const teamPlayers: PlayerState[] = [];
+    const voteCounts: Record<ActionType, number> = {
+      jump: 0,
+      slide: 0,
+      hold: 0,
+      dash: 0,
+      collect: 0,
+    };
+    let totalVotes = 0;
+
+    for (const p of nextPlayers.values()) {
+      if (p.team !== team) continue;
+      teamPlayers.push(p);
+      if (p.currentVoteBeat === state.beat && p.currentVote !== null) {
+        voteCounts[p.currentVote] += 1;
+        totalVotes += 1;
+      }
+    }
+
+    let chosenAction: ActionType = 'hold';
+    let chaos = false;
+
+    if (totalVotes > 0) {
+      let maxVotes = -1;
+      let tied: ActionType[] = [];
+      for (const act of ACTIONS) {
+        const count = voteCounts[act];
+        if (count > maxVotes) {
+          maxVotes = count;
+          tied = [act];
+        } else if (count === maxVotes) {
+          tied.push(act);
+        }
+      }
+      if (tied.length > 1) {
+        chosenAction = rng.pick(tied);
+        chaos = true;
+      } else {
+        chosenAction = tied[0] ?? 'hold';
+      }
+    }
+
+    const safe = isActionSafeForObstacle(chosenAction, obstacle, runner.dashCharges);
+    const damage = safe ? 0 : 1;
+
+    if (chosenAction === 'dash' && runner.dashCharges > 0) {
+      runner.dashCharges -= 1;
+    } else if ((state.beat + 1) % DASH_REGEN_BEATS === 0 && runner.dashCharges < DASH_CHARGES_MAX) {
+      runner.dashCharges += 1;
+    }
+
+    if (damage > 0) {
+      runner.hearts = Math.max(0, runner.hearts - damage);
+      if (runner.hearts === 0) {
+        runner.alive = false;
+        runner.diedAtBeat = state.beat;
+        events.push({
+          t: 'death',
+          beat: state.beat,
+          team,
+          heartsLeft: 0,
+        });
+      }
+      nextOverlay = {
+        kind: 'hit',
+        text: `${team.toUpperCase()} HIT!`,
+        team,
+        expiresAtMs: state.elapsedMs + 1400,
+      };
+    } else if (chaos) {
+      nextOverlay = {
+        kind: 'chaos',
+        text: `CHAOS MOVE: ${chosenAction.toUpperCase()}`,
+        team,
+        expiresAtMs: state.elapsedMs + 1400,
+      };
+      events.push({
+        t: 'chaos',
+        beat: state.beat,
+        team,
+        action: chosenAction,
+      });
+    }
+
+    runner.distance += damage > 0 ? beatDistance * 0.45 : beatDistance;
+    runner.lastAction = chosenAction;
+    runner.lastActionBeat = state.beat;
+    runner.state = actionToAnimState(chosenAction, damage > 0, runner.alive);
+
+    const safeVoteCount =
+      voteCounts[safeAction] +
+      (obstacle === 'barrier_jump' || obstacle === 'overhead_slide' ? voteCounts.dash : 0);
+    const safeShare = totalVotes > 0 ? Math.max(0.05, safeVoteCount / totalVotes) : 1;
+    const contrarianMult = Math.min(PAYOUT_CAP, Math.max(1, 1 / safeShare));
+
+    for (const player of teamPlayers) {
+      let scoreDelta = 0;
+      const votedThisBeat = player.currentVoteBeat === state.beat && player.currentVote !== null;
+      const playerAction = votedThisBeat ? player.currentVote! : 'hold';
+      const playerSafe = votedThisBeat
+        ? isActionSafeForObstacle(playerAction, obstacle, runner.dashCharges + (chosenAction === 'dash' ? 1 : 0))
+        : false;
+
+      if (player.role === 'crew') {
+        if (runner.alive) {
+          scoreDelta += SURVIVAL_BONUS_PER_BEAT;
+        }
+        if (votedThisBeat) {
+          player.totalVotes += 1;
+          if (playerSafe && (obstacle !== 'coin_line' || playerAction === 'collect')) {
+            player.correctVotes += 1;
+            const mult = player.currentDouble ? 2 : 1;
+            const baseGain = Math.round(PAYOUT_BASE * contrarianMult) * mult;
+            const coinExtra = obstacle === 'coin_line' && playerAction === 'collect' ? COIN_BONUS : 0;
+            const earned = Math.min(PAYOUT_BEAT_MAX, baseGain + coinExtra);
+            scoreDelta += earned;
+            if (safeShare < 0.5) {
+              player.contrarianPoints += earned;
+            }
+            if (player.correctVotes % CHIP_EARN_EVERY_BEATS === 0 && player.chips < CHIPS_MAX) {
+              player.chips += 1;
+            }
+          } else if (player.wasGlitched) {
+            player.glitchedWrongVotes += 1;
+          }
+        }
+      } else {
+        // Defector scoring: earns from team heart loss and misleading the lane.
+        if (runner.alive) {
+          scoreDelta += SURVIVAL_BONUS_PER_BEAT;
+        }
+        if (votedThisBeat) {
+          player.totalVotes += 1;
+        }
+        if (damage > 0) {
+          scoreDelta += DEFECTOR_HEART_LOSS_BONUS;
+          player.heartsCaused += 1;
+        } else if (
+          votedThisBeat &&
+          !isActionSafeForObstacle(playerAction, obstacle, runner.dashCharges) &&
+          chosenAction !== safeAction
+        ) {
+          scoreDelta += DEFECTOR_MISLEAD_BONUS;
+        }
+      }
+
+      player.score += scoreDelta;
+      player.lastScoreDelta = scoreDelta;
+      player.currentVote = null;
+      player.currentDouble = false;
+
+      playerOutcomes.push({
+        playerId: player.id,
+        scoreDelta,
+        action: chosenAction,
+        safeAction,
+        damage,
+        chaos,
+      });
+    }
+  }
+
+  return {
+    state: {
+      ...state,
+      beat: state.beat + 1,
+      beatElapsedMs: 0,
+      runners: nextRunners,
+      players: nextPlayers,
+      overlay: nextOverlay,
+    },
+    events,
+    playerOutcomes,
+  };
+}

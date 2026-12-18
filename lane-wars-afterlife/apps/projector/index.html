@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lane Wars: Afterlife — Projector</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="stage" class="stage">
+      <canvas id="road-canvas" width="1920" height="1080"></canvas>
+
+      <div id="qr-box" class="qr-box">
+        <img id="qr-img" src="/api/qr.svg" alt="Join QR code" />
+        <div class="qr-meta">
+          <div class="qr-label">JOIN CODE</div>
+          <div id="room-code" class="room-code">----</div>
+          <div id="player-count" class="player-count">0 players</div>
+        </div>
+      </div>
+
+      <div id="ticker" class="ticker" aria-live="polite"></div>
+
+      <div id="reveal-modal" class="reveal-modal hidden">
+        <div class="reveal-header">
+          <div class="reveal-eyebrow">EPILOGUE</div>
+          <h1 id="reveal-winner">THE REVEAL</h1>
+        </div>
+        <div id="reveal-grid" class="reveal-grid"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

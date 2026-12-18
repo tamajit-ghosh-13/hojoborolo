@@ -1,0 +1,602 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import {
+  ClientPlayMessageSchema,
+  DISCONNECT_S,
+  HEARTBEAT_S,
+  HostCommandSchema,
+  MAX_PLAYERS,
+  PROJECTOR_INTERVAL_MS,
+  SNAPSHOT_SAVE_S,
+  TICK_MS,
+  deduplicateNickname,
+  sanitizeNickname,
+  type EndMessage,
+} from '@lane-wars/shared';
+import { WebSocket, WebSocketServer } from 'ws';
+import { recordVote } from '../engine/beat.js';
+import {
+  addPlayerToRoom,
+  buildLeaderboard,
+  createRoomState,
+  endMatch,
+  generateRoomCode,
+  removePlayerFromRoom,
+  startMatch,
+  stepSimulation,
+  type RoomState,
+} from '../engine/phases.js';
+import { createRng, type SeededRng } from '../engine/rng.js';
+import { TokenAuthority, generateHostKey } from './auth.js';
+import { renderQrSvg, resolveJoinUrl } from './lan.js';
+import { allowMessage, createRateBucket, type RateBucket } from './rateLimit.js';
+import {
+  buildSharedTickCache,
+  serializeHost,
+  serializePhone,
+  serializeProjector,
+} from './serializers.js';
+import { loadRoomSnapshot, saveRoomSnapshot } from './snapshot.js';
+
+interface PlayClientMeta {
+  ws: WebSocket;
+  playerId: string | null;
+  rate: RateBucket;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+};
+
+function findWorkspaceRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '../../../..');
+}
+
+function serveStaticDir(
+  dirPath: string,
+  reqPath: string,
+  res: http.ServerResponse,
+  devHintPort: number,
+): void {
+  const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+  const resolved = path.resolve(dirPath, cleanRel);
+  if (!resolved.startsWith(path.resolve(dirPath))) {
+    res.writeHead(403).end('Forbidden');
+    return;
+  }
+  const targetFile = fs.existsSync(resolved) && fs.statSync(resolved).isFile()
+    ? resolved
+    : path.join(dirPath, 'index.html');
+
+  if (!fs.existsSync(targetFile)) {
+    res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(`Client not built yet. Run pnpm build or open Vite dev server on :${devHintPort}.`);
+    return;
+  }
+
+  const ext = path.extname(targetFile);
+  res.writeHead(200, { 'content-type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+  fs.createReadStream(targetFile).pipe(res);
+}
+
+export interface GameServerOptions {
+  port?: number;
+  seed?: number;
+  hostKey?: string;
+  useLan?: boolean;
+  resumePath?: string;
+  spawnBotSwarm?: (count: number, port: number, roomCode: string) => void;
+}
+
+export interface RunningGameServer {
+  port: number;
+  hostKey: string;
+  roomCode: string;
+  joinUrl: string;
+  getState: () => RoomState;
+  close: () => Promise<void>;
+}
+
+export async function startGameServer(options: GameServerOptions = {}): Promise<RunningGameServer> {
+  const port = options.port ?? Number(process.env.PORT ?? 3000);
+  const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
+  const hostKey = options.hostKey ?? process.env.HOST_KEY ?? generateHostKey();
+  const useLan = options.useLan ?? false;
+  const snapshotPath = options.resumePath ?? path.resolve(process.cwd(), 'snapshot.json');
+
+  const rng: SeededRng = createRng(seed);
+  const restored = options.resumePath ? await loadRoomSnapshot(snapshotPath) : null;
+  let room: RoomState = restored ?? createRoomState(seed, generateRoomCode(rng));
+  const auth = new TokenAuthority();
+  const rootDir = findWorkspaceRoot();
+  const phoneDist = path.join(rootDir, 'apps/phone/dist');
+  const projectorDist = path.join(rootDir, 'apps/projector/dist');
+  const hostDist = path.join(rootDir, 'apps/host/dist');
+
+  const playClients = new Map<WebSocket, PlayClientMeta>();
+  const playerSockets = new Map<string, WebSocket>();
+  const projectorClients = new Set<WebSocket>();
+  const hostClients = new Set<WebSocket>();
+  const tickDurations: number[] = [];
+
+  const wssPlay = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const wssProjector = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const wssHost = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+
+  let actualPort = port;
+  const getJoinUrl = (): string => resolveJoinUrl(actualPort, room.roomCode, useLan);
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const pathname = reqUrl.pathname;
+
+    if (pathname === '/api/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, phase: room.phase, players: room.players.size, roomCode: room.roomCode }));
+      return;
+    }
+
+    if (pathname === '/api/qr.svg') {
+      try {
+        const svg = await renderQrSvg(getJoinUrl());
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+        res.end(svg);
+      } catch {
+        res.writeHead(500).end('QR error');
+      }
+      return;
+    }
+
+    if (pathname === '/projector' || pathname.startsWith('/projector/')) {
+      const subPath = pathname.slice('/projector'.length) || '/';
+      serveStaticDir(projectorDist, subPath, res, 5174);
+      return;
+    }
+
+    if (pathname === '/host' || pathname.startsWith('/host/')) {
+      const subPath = pathname.slice('/host'.length) || '/';
+      serveStaticDir(hostDist, subPath, res, 5175);
+      return;
+    }
+
+    serveStaticDir(phoneDist, pathname, res, 5173);
+  });
+
+  function sendJson(ws: WebSocket, payload: unknown): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function computeTickP95(): number {
+    if (tickDurations.length === 0) return 0;
+    const sorted = [...tickDurations].sort((a, b) => a - b);
+    return Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!.toFixed(2));
+  }
+
+  function broadcastProjector(): void {
+    if (projectorClients.size === 0) return;
+    const frame = serializeProjector(room, Date.now(), getJoinUrl());
+    const raw = JSON.stringify(frame);
+    for (const ws of projectorClients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(raw);
+    }
+  }
+
+  function broadcastHost(): void {
+    if (hostClients.size === 0) return;
+    const raw = JSON.stringify(serializeHost(room, getJoinUrl(), computeTickP95()));
+    for (const ws of hostClients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(raw);
+    }
+  }
+
+  function broadcastAllPhonesSnapshot(): void {
+    const now = Date.now();
+    const shared = buildSharedTickCache(room);
+    for (const [playerId, ws] of playerSockets) {
+      const snap = serializePhone(room, playerId, now, shared);
+      if (snap) sendJson(ws, snap);
+    }
+  }
+
+  function broadcastEndAndReveal(): void {
+    const reveal = room.revealCache;
+    if (!reveal) return;
+
+    const totalPlayers = reveal.leaderboard.length;
+    const rankMap = new Map<string, number>();
+    reveal.leaderboard.forEach((entry, idx) => rankMap.set(entry.playerId, idx + 1));
+
+    for (const [playerId, ws] of playerSockets) {
+      const player = room.players.get(playerId);
+      if (!player) continue;
+      const endMsg: EndMessage = {
+        t: 'end',
+        score: player.score,
+        role: player.role,
+        wasGlitched: player.wasGlitched,
+        rank: rankMap.get(playerId) ?? totalPlayers,
+        totalPlayers: Math.max(1, totalPlayers),
+        winningTeam: reveal.winningTeam,
+        awards: reveal.awards,
+        leaderboard: reveal.leaderboard.slice(0, 15),
+      };
+      sendJson(ws, endMsg);
+    }
+
+    const revealRaw = JSON.stringify({
+      t: 'reveal',
+      winningTeam: reveal.winningTeam,
+      defectors: reveal.defectors,
+      awards: reveal.awards,
+      leaderboard: reveal.leaderboard.slice(0, 10),
+    });
+    for (const ws of projectorClients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(revealRaw);
+    }
+  }
+
+  wssPlay.on('connection', (ws) => {
+    const meta: PlayClientMeta = { ws, playerId: null, rate: createRateBucket(Date.now()) };
+    playClients.set(ws, meta);
+
+    ws.on('message', (data) => {
+      const now = Date.now();
+      if (!allowMessage(meta.rate, now)) {
+        sendJson(ws, { t: 'error', code: 'RATE_LIMIT', msg: 'Too many messages; slow down.' });
+        return;
+      }
+
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+
+      const parsed = ClientPlayMessageSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        sendJson(ws, { t: 'error', code: 'BAD_MESSAGE', msg: 'Invalid message shape.' });
+        return;
+      }
+
+      const msg = parsed.data;
+      switch (msg.t) {
+        case 'join': {
+          if (msg.code.trim().toUpperCase() !== room.roomCode) {
+            sendJson(ws, { t: 'error', code: 'BAD_CODE', msg: `Invalid room code. Room is ${room.roomCode}.` });
+            return;
+          }
+
+          if (msg.token) {
+            const verified = auth.verify(msg.token, room.roomCode);
+            if (verified && room.players.has(verified.playerId)) {
+              const existing = room.players.get(verified.playerId)!;
+              existing.connected = true;
+              existing.lastSeenAt = now;
+              meta.playerId = existing.id;
+              playerSockets.set(existing.id, ws);
+              sendJson(ws, {
+                t: 'welcome',
+                playerId: existing.id,
+                token: existing.token,
+                team: existing.team,
+                displayName: existing.displayName,
+                roomCode: room.roomCode,
+              });
+              if (room.phase === 'epilogue' && room.revealCache) {
+                const rank = room.revealCache.leaderboard.findIndex((e) => e.playerId === existing.id) + 1;
+                sendJson(ws, {
+                  t: 'end',
+                  score: existing.score,
+                  role: existing.role,
+                  wasGlitched: existing.wasGlitched,
+                  rank: rank > 0 ? rank : room.players.size,
+                  totalPlayers: Math.max(1, room.players.size),
+                  winningTeam: room.revealCache.winningTeam,
+                  awards: room.revealCache.awards,
+                  leaderboard: room.revealCache.leaderboard.slice(0, 15),
+                });
+              } else {
+                const snap = serializePhone(room, existing.id, now);
+                if (snap) sendJson(ws, snap);
+              }
+              broadcastHost();
+              return;
+            }
+          }
+
+          if (room.players.size >= MAX_PLAYERS) {
+            sendJson(ws, { t: 'error', code: 'ROOM_FULL', msg: 'Room is full (100 players).' });
+            return;
+          }
+          if (room.phase === 'epilogue') {
+            sendJson(ws, { t: 'error', code: 'MATCH_ENDED', msg: 'This match already finished.' });
+            return;
+          }
+
+          const nickRes = sanitizeNickname(msg.nick);
+          if (!nickRes.ok) {
+            sendJson(ws, { t: 'error', code: 'BAD_NICK', msg: nickRes.reason });
+            return;
+          }
+
+          const usedNames = new Set(Array.from(room.players.values(), (p) => p.displayName.toLowerCase()));
+          const displayName = deduplicateNickname(nickRes.displayName, usedNames);
+          const playerId = randomUUID();
+          const token = auth.sign(playerId, room.roomCode);
+
+          const added = addPlayerToRoom(room, {
+            id: playerId,
+            displayName,
+            token,
+            isBot: Boolean(msg.isBot),
+            nowMs: now,
+          });
+          room = added.state;
+          meta.playerId = playerId;
+          playerSockets.set(playerId, ws);
+
+          sendJson(ws, {
+            t: 'welcome',
+            playerId,
+            token,
+            team: added.player.team,
+            displayName: added.player.displayName,
+            roomCode: room.roomCode,
+          });
+          const snap = serializePhone(room, playerId, now);
+          if (snap) sendJson(ws, snap);
+          broadcastHost();
+          return;
+        }
+
+        case 'vote': {
+          if (!meta.playerId) return;
+          const p = room.players.get(meta.playerId);
+          if (p) p.lastSeenAt = now;
+          room = recordVote(room, meta.playerId, msg.beat, msg.action, Boolean(msg.double));
+          const snap = serializePhone(room, meta.playerId, now);
+          if (snap) sendJson(ws, snap);
+          return;
+        }
+
+        case 'ping': {
+          if (meta.playerId) {
+            const p = room.players.get(meta.playerId);
+            if (p) {
+              p.connected = true;
+              p.lastSeenAt = now;
+            }
+          }
+          sendJson(ws, { t: 'pong', ts: msg.ts, serverTime: now });
+          return;
+        }
+
+        default: {
+          const _exhaustive: never = msg;
+          return _exhaustive;
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      playClients.delete(ws);
+      if (meta.playerId && playerSockets.get(meta.playerId) === ws) {
+        playerSockets.delete(meta.playerId);
+        const player = room.players.get(meta.playerId);
+        if (player) player.connected = false;
+        broadcastHost();
+      }
+    });
+  });
+
+  wssProjector.on('connection', (ws) => {
+    projectorClients.add(ws);
+    sendJson(ws, serializeProjector(room, Date.now(), getJoinUrl()));
+    if (room.phase === 'epilogue' && room.revealCache) {
+      sendJson(ws, {
+        t: 'reveal',
+        winningTeam: room.revealCache.winningTeam,
+        defectors: room.revealCache.defectors,
+        awards: room.revealCache.awards,
+        leaderboard: room.revealCache.leaderboard.slice(0, 10),
+      });
+    }
+    ws.on('close', () => {
+      projectorClients.delete(ws);
+    });
+  });
+
+  wssHost.on('connection', (ws) => {
+    hostClients.add(ws);
+    sendJson(ws, serializeHost(room, getJoinUrl(), computeTickP95()));
+
+    ws.on('message', (data) => {
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+      const parsed = HostCommandSchema.safeParse(rawJson);
+      if (!parsed.success) return;
+      const cmd = parsed.data;
+
+      switch (cmd.cmd) {
+        case 'start':
+          room = startMatch(room, rng);
+          broadcastAllPhonesSnapshot();
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'pause':
+          room = { ...room, paused: true };
+          broadcastAllPhonesSnapshot();
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'resume':
+          room = { ...room, paused: false };
+          broadcastAllPhonesSnapshot();
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'end':
+          room = endMatch(room);
+          broadcastEndAndReveal();
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'add_bots':
+          if (options.spawnBotSwarm) {
+            options.spawnBotSwarm(cmd.count ?? 10, actualPort, room.roomCode);
+          }
+          return;
+        case 'kick':
+          if (cmd.playerId) {
+            const sock = playerSockets.get(cmd.playerId);
+            if (sock) {
+              sendJson(sock, { t: 'error', code: 'KICKED', msg: 'Removed by host.' });
+              sock.close();
+              playerSockets.delete(cmd.playerId);
+            }
+            room = removePlayerFromRoom(room, cmd.playerId);
+            broadcastHost();
+          }
+          return;
+        case 'mute':
+          room = { ...room, mute: !room.mute };
+          broadcastProjector();
+          broadcastHost();
+          return;
+        case 'reduce_motion':
+          room = { ...room, reduceMotion: !room.reduceMotion };
+          broadcastProjector();
+          broadcastHost();
+          return;
+      }
+    });
+
+    ws.on('close', () => {
+      hostClients.delete(ws);
+    });
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    if (reqUrl.pathname === '/play') {
+      wssPlay.handleUpgrade(req, socket, head, (ws) => wssPlay.emit('connection', ws, req));
+    } else if (reqUrl.pathname === '/projector') {
+      wssProjector.handleUpgrade(req, socket, head, (ws) => wssProjector.emit('connection', ws, req));
+    } else if (reqUrl.pathname === '/host') {
+      const providedKey = reqUrl.searchParams.get('key');
+      if (providedKey !== hostKey) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      wssHost.handleUpgrade(req, socket, head, (ws) => wssHost.emit('connection', ws, req));
+    } else {
+      socket.destroy();
+    }
+  });
+
+  let lastPerfMs = performance.now();
+  let lastProjectorPerfMs = lastPerfMs;
+
+  const tickTimer = setInterval(() => {
+    const t0 = performance.now();
+    const deltaMs = Math.min(250, Math.max(0, t0 - lastPerfMs));
+    lastPerfMs = t0;
+
+    const tick = stepSimulation(room, deltaMs, rng);
+    room = tick.state;
+
+    if (tick.beatResolved) {
+      for (const outcome of tick.playerOutcomes) {
+        const ws = playerSockets.get(outcome.playerId);
+        if (ws) {
+          sendJson(ws, {
+            t: 'beat_result',
+            beat: Math.max(0, room.beat - 1),
+            action: outcome.action,
+            safeAction: outcome.safeAction,
+            damage: outcome.damage,
+            scoreDelta: outcome.scoreDelta,
+            chaos: outcome.chaos || undefined,
+          });
+        }
+      }
+
+      if (tick.matchEnded) {
+        broadcastEndAndReveal();
+      } else {
+        broadcastAllPhonesSnapshot();
+      }
+      broadcastHost();
+    }
+
+    if (t0 - lastProjectorPerfMs >= PROJECTOR_INTERVAL_MS) {
+      lastProjectorPerfMs = t0;
+      broadcastProjector();
+    }
+
+    const elapsedTick = performance.now() - t0;
+    tickDurations.push(elapsedTick);
+    if (tickDurations.length > 200) tickDurations.shift();
+  }, TICK_MS);
+
+  const heartbeatTimer = setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const player of room.players.values()) {
+      if (player.connected && now - player.lastSeenAt > DISCONNECT_S * 1000) {
+        player.connected = false;
+        changed = true;
+      }
+    }
+    if (changed) broadcastHost();
+  }, HEARTBEAT_S * 1000);
+
+  const snapshotTimer = setInterval(() => {
+    void saveRoomSnapshot(snapshotPath, room).catch(() => undefined);
+  }, SNAPSHOT_SAVE_S * 1000);
+
+  await new Promise<void>((resolve) => {
+    server.listen(port, '0.0.0.0', () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        actualPort = addr.port;
+      }
+      resolve();
+    });
+  });
+
+  return {
+    port: actualPort,
+    hostKey,
+    roomCode: room.roomCode,
+    joinUrl: getJoinUrl(),
+    getState: () => room,
+    close: async () => {
+      clearInterval(tickTimer);
+      clearInterval(heartbeatTimer);
+      clearInterval(snapshotTimer);
+      for (const ws of wssPlay.clients) ws.close();
+      for (const ws of wssProjector.clients) ws.close();
+      for (const ws of wssHost.clients) ws.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

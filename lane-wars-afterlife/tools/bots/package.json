@@ -1,0 +1,20 @@
+{
+  "name": "@lane-wars/bots",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "join": "tsx src/cli.ts join",
+    "load": "tsx src/cli.ts load"
+  },
+  "dependencies": {
+    "@lane-wars/shared": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2"
+  }
+}

@@ -1,0 +1,148 @@
+import {
+  BEAT_MS,
+  EYES_LOOKAHEAD_MS,
+  GLITCH_BEAT_RATE,
+  ORACLE_LOOKAHEAD_BEATS,
+  SCOUT_LOOKAHEAD_MS,
+  TEAM_ORDER,
+  type ObstacleKind,
+  type TeamId,
+  type WindowKind,
+  type WindowView,
+} from '@lane-wars/shared';
+import { getObstacleAtBeat } from './road.js';
+import { hashSeed, mulberry32 } from './rng.js';
+
+function corruptObstacle(
+  actual: ObstacleKind | null,
+  rand: () => number,
+): ObstacleKind | null {
+  if (actual === 'barrier_jump') return 'overhead_slide';
+  if (actual === 'overhead_slide') return 'barrier_jump';
+  if (actual === 'coin_line') return 'barrier_jump';
+  return rand() < 0.5 ? 'barrier_jump' : 'overhead_slide';
+}
+
+function getEffectiveObstacle(
+  seed: number,
+  team: TeamId,
+  beat: number,
+  playerSeedOffset: number,
+  isGlitched: boolean,
+): ObstacleKind | null {
+  const actual = getObstacleAtBeat(seed, team, beat);
+  if (!isGlitched) {
+    return actual;
+  }
+  const rand = mulberry32(hashSeed(seed, beat, playerSeedOffset, 991));
+  if (rand() >= GLITCH_BEAT_RATE) {
+    return actual;
+  }
+  return corruptObstacle(actual, rand);
+}
+
+/**
+ * Builds the fog-window payload for a single player at the current beat.
+ * Never reveals other lanes' obstacle types or hidden future beats outside the window.
+ */
+export function buildWindowView(params: {
+  seed: number;
+  team: TeamId;
+  beat: number;
+  beatProgress: number;
+  windowKind: WindowKind;
+  isDefector: boolean;
+  isGlitched: boolean;
+  playerSeedOffset: number;
+}): WindowView {
+  const {
+    seed,
+    team,
+    beat,
+    beatProgress,
+    windowKind,
+    isDefector,
+    isGlitched,
+    playerSeedOffset,
+  } = params;
+
+  const glitchedFeed = isDefector ? false : isGlitched;
+  const remainingThisBeatMs = Math.max(0, Math.round((1 - beatProgress) * BEAT_MS));
+
+  switch (windowKind) {
+    case 'eyes': {
+      const maxOffset = Math.max(1, Math.ceil(EYES_LOOKAHEAD_MS / BEAT_MS));
+      const upcoming: Array<{ beatOffset: number; etaMs: number; obstacle: ObstacleKind }> = [];
+      for (let offset = 0; offset <= maxOffset; offset += 1) {
+        const obs = getEffectiveObstacle(seed, team, beat + offset, playerSeedOffset, glitchedFeed);
+        if (obs !== null) {
+          upcoming.push({
+            beatOffset: offset,
+            etaMs: offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+            obstacle: obs,
+          });
+        }
+      }
+      return { kind: 'eyes', upcoming };
+    }
+
+    case 'scout': {
+      const maxOffset = Math.max(1, Math.ceil(SCOUT_LOOKAHEAD_MS / BEAT_MS));
+      const lanes: Record<TeamId, Array<{ beatOffset: number; etaMs: number; hasObstacle: boolean }>> =
+        {
+          red: [],
+          blue: [],
+          green: [],
+        };
+
+      for (const laneTeam of TEAM_ORDER) {
+        for (let offset = 0; offset <= maxOffset; offset += 1) {
+          const obs = getEffectiveObstacle(
+            seed,
+            laneTeam,
+            beat + offset,
+            playerSeedOffset,
+            glitchedFeed && laneTeam === team,
+          );
+          lanes[laneTeam].push({
+            beatOffset: offset,
+            etaMs:
+              offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+            hasObstacle: obs !== null,
+          });
+        }
+      }
+      return { kind: 'scout', lanes };
+    }
+
+    case 'oracle': {
+      for (let offset = 0; offset <= ORACLE_LOOKAHEAD_BEATS; offset += 1) {
+        const obs = getEffectiveObstacle(seed, team, beat + offset, playerSeedOffset, glitchedFeed);
+        if (obs !== null) {
+          return {
+            kind: 'oracle',
+            next: {
+              beatOffset: offset,
+              etaMs:
+                offset === 0 ? remainingThisBeatMs : remainingThisBeatMs + (offset - 1) * BEAT_MS,
+              obstacle: obs,
+            },
+          };
+        }
+      }
+      return { kind: 'oracle', next: null };
+    }
+
+    case 'blind': {
+      const currentObs = getEffectiveObstacle(seed, team, beat, playerSeedOffset, glitchedFeed);
+      const impactCue =
+        currentObs !== null && currentObs !== 'coin_line' && beatProgress >= 0.45;
+      return { kind: 'blind', impactCue };
+    }
+
+    default: {
+      const _exhaustive: never = windowKind;
+      return _exhaustive;
+    }
+  }
+}

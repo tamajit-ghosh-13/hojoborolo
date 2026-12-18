@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Lane Wars: Afterlife</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <div id="reconnect-banner" class="banner hidden" role="status">Reconnecting to room…</div>
+      <div id="toast-banner" class="toast hidden" role="alert"></div>
+
+      <section id="view-join" class="view">
+        <div class="brand">
+          <div class="eyebrow">CROWD RUNNER</div>
+          <h1>LANE WARS</h1>
+          <p class="subtitle">One road. Hidden eyes. Trust nobody.</p>
+        </div>
+        <form id="join-form" class="card form-card">
+          <label class="field">
+            <span>Room Code</span>
+            <input id="input-code" type="text" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD" required />
+          </label>
+          <label class="field">
+            <span>Nickname</span>
+            <input id="input-nick" type="text" minlength="2" maxlength="16" autocomplete="off" placeholder="Your name on screen" required />
+          </label>
+          <p id="join-error" class="error-text hidden"></p>
+          <button id="btn-join" type="submit" class="btn-primary">JOIN MATCH</button>
+        </form>
+      </section>
+
+      <section id="view-lobby" class="view hidden">
+        <div class="top-bar">
+          <span id="lobby-team-badge" class="team-badge"></span>
+          <span id="lobby-name" class="player-name"></span>
+        </div>
+        <div class="card center-card">
+          <div class="pulse-ring"></div>
+          <h2>Waiting for Host</h2>
+          <p id="lobby-count" class="muted">Eyes on the projector…</p>
+        </div>
+      </section>
+
+      <section id="view-runner" class="view hidden">
+        <div class="top-bar">
+          <span id="runner-team-badge" class="team-badge"></span>
+          <div id="runner-hearts" class="hearts" aria-label="Team hearts"></div>
+          <span id="runner-score" class="score-pill">0 pts</span>
+        </div>
+
+        <div id="defector-pill" class="defector-pill hidden">SECRET DEFECTOR — BLEED YOUR LANE</div>
+
+        <div id="window-panel" class="card window-card">
+          <div class="window-header">
+            <span id="window-title" class="window-title">EYES</span>
+            <span id="beat-timer" class="beat-pill">Beat 0</span>
+          </div>
+          <div id="window-body" class="window-body"></div>
+        </div>
+
+        <div class="controls-dock">
+          <div class="meta-row">
+            <span id="dash-label" class="muted">Dash: 2</span>
+            <button id="btn-double" type="button" class="chip-toggle">
+              <span id="double-label">2× Nerve (1)</span>
+            </button>
+          </div>
+          <div class="action-grid">
+            <button type="button" class="act-btn" data-action="jump">
+              <span class="act-icon">▲</span>
+              <span class="act-name">JUMP</span>
+              <span class="act-pct" data-pct="jump">0%</span>
+            </button>
+            <button type="button" class="act-btn" data-action="slide">
+              <span class="act-icon">▼</span>
+              <span class="act-name">SLIDE</span>
+              <span class="act-pct" data-pct="slide">0%</span>
+            </button>
+            <button type="button" class="act-btn" data-action="hold">
+              <span class="act-icon">●</span>
+              <span class="act-name">HOLD</span>
+              <span class="act-pct" data-pct="hold">0%</span>
+            </button>
+            <button type="button" class="act-btn" data-action="dash">
+              <span class="act-icon">⚡</span>
+              <span class="act-name">DASH</span>
+              <span class="act-pct" data-pct="dash">0%</span>
+            </button>
+            <button type="button" class="act-btn act-collect" data-action="collect">
+              <span class="act-icon">◆</span>
+              <span class="act-name">COINS</span>
+              <span class="act-pct" data-pct="collect">0%</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-result" class="view hidden">
+        <div class="card result-card">
+          <div class="eyebrow">MATCH OVER</div>
+          <h2 id="result-title">Final Score</h2>
+          <div id="result-score" class="big-score">0</div>
+          <p id="result-rank" class="muted"></p>
+          <div id="result-role" class="role-reveal"></div>
+          <div id="result-awards" class="awards-list"></div>
+          <button id="btn-new-match" type="button" class="btn-secondary">Leave / Join New Room</button>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

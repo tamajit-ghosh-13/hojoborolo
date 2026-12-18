@@ -1,0 +1,21 @@
+{
+  "name": "lane-wars-afterlife",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm --filter @lane-wars/shared build && pnpm --filter @lane-wars/phone build && pnpm --filter @lane-wars/projector build && pnpm --filter @lane-wars/host build && pnpm --filter @lane-wars/server build && pnpm --filter @lane-wars/bots build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "sim": "pnpm --filter @lane-wars/server sim",
+    "load": "pnpm --filter @lane-wars/bots load",
+    "lan": "pnpm build && node apps/server/dist/index.js --lan"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^2.1.8"
+  }
+}
