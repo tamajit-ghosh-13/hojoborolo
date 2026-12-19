@@ -571,6 +571,11 @@ const socket = new PlaySocketClient({
   onMessage: (msg: ServerPlayMessage) => {
     switch (msg.t) {
       case 'welcome': {
+        if (joinUnlockTimer !== null) {
+          window.clearTimeout(joinUnlockTimer);
+          joinUnlockTimer = null;
+        }
+        if (joinSubmitBtn) joinSubmitBtn.disabled = false;
         joinError.classList.add('hidden');
         lobbyName.textContent = msg.displayName;
         renderTeamBadge(lobbyTeamBadge, msg.team);
@@ -632,8 +637,26 @@ const socket = new PlaySocketClient({
         return;
       }
       case 'error': {
-        if (msg.code === 'BAD_CODE' || msg.code === 'BAD_NICK' || msg.code === 'ROOM_FULL') {
+        const fatalJoinCodes = new Set([
+          'BAD_CODE',
+          'BAD_NICK',
+          'ROOM_FULL',
+          'ROOM_CLOSED',
+          'MATCH_ENDED',
+          'JOIN_TIMEOUT',
+        ]);
+        if (fatalJoinCodes.has(msg.code)) {
+          // CRITICAL: stop auto-reconnect loop immediately so phones don't hammer the server/tunnel.
+          if (joinUnlockTimer !== null) {
+            window.clearTimeout(joinUnlockTimer);
+            joinUnlockTimer = null;
+          }
+          if (joinSubmitBtn) joinSubmitBtn.disabled = false;
+          socket.disconnect();
           saveStoredSession(null);
+          phoneAudio.stopAll();
+          wasAliveBeforeSnap = null;
+          hasPlayedEndAudio = false;
           showView('join');
           joinError.textContent = msg.msg;
           joinError.classList.remove('hidden');
@@ -663,11 +686,19 @@ if (activeSession && (!urlCode || urlCode.toUpperCase() === activeSession.roomCo
   );
 }
 
+const joinSubmitBtn = joinForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+let joinUnlockTimer: number | null = null;
+
 joinForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const code = inputCode.value.trim().toUpperCase();
   const nick = inputNick.value.trim();
   joinError.classList.add('hidden');
+  if (joinSubmitBtn) joinSubmitBtn.disabled = true;
+  if (joinUnlockTimer !== null) window.clearTimeout(joinUnlockTimer);
+  joinUnlockTimer = window.setTimeout(() => {
+    if (joinSubmitBtn) joinSubmitBtn.disabled = false;
+  }, 4000);
   socket.connect(() => ({
     t: 'join',
     code,

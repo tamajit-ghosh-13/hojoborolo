@@ -183,6 +183,19 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
   let invalidMessages = 0;
   let lastProjectorBytes = 0;
   let maxProjectorBytes = 0;
+  let joinBroadcastPending = false;
+  let joinBroadcastTimer: NodeJS.Timeout | null = null;
+
+  function scheduleJoinBroadcast(): void {
+    if (joinBroadcastPending) return;
+    joinBroadcastPending = true;
+    joinBroadcastTimer = setTimeout(() => {
+      joinBroadcastPending = false;
+      joinBroadcastTimer = null;
+      broadcastHost();
+      broadcastProjector();
+    }, 100);
+  }
 
   const wssPlay = new WebSocketServer({
     noServer: true,
@@ -508,8 +521,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           });
           const snap = serializePhone(room, playerId, now);
           if (snap) sendJson(ws, snap);
-          broadcastHost();
-          broadcastProjector();
+          scheduleJoinBroadcast();
           return;
         }
 
@@ -724,7 +736,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
               code: 'ROOM_CLOSED',
               msg: 'Host created a new room. Scan the new QR code to join!',
             });
-            sock.close(1000, 'New room created');
+            sock.close(4002, 'New room created');
           }
           playerSockets.clear();
           room = createRoomState(nextSeed, nextCode);
@@ -928,6 +940,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     joinUrl: getJoinUrl(),
     getState: () => room,
     close: async () => {
+      if (joinBroadcastTimer) clearTimeout(joinBroadcastTimer);
       clearInterval(tickTimer);
       clearInterval(heartbeatTimer);
       clearInterval(snapshotTimer);

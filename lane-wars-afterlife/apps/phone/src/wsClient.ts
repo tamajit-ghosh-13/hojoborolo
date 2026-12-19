@@ -22,8 +22,10 @@ export class PlaySocketClient {
   }
 
   connect(getJoinMessage: () => ClientPlayMessage | null): void {
+    this.teardownSocket();
     this.onOpenPayload = getJoinMessage;
     this.closedManually = false;
+    this.backoffMs = 500;
     this.openSocket();
   }
 
@@ -35,10 +37,24 @@ export class PlaySocketClient {
 
   disconnect(): void {
     this.closedManually = true;
-    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-    if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
-    this.ws?.close();
+    this.onOpenPayload = null;
+    this.teardownSocket();
+  }
+
+  private teardownSocket(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    const prev = this.ws;
     this.ws = null;
+    if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
+      prev.close(1000, 'Replaced');
+    }
   }
 
   private openSocket(): void {
@@ -48,6 +64,10 @@ export class PlaySocketClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
+      if (this.ws !== ws) {
+        ws.close();
+        return;
+      }
       this.backoffMs = 500;
       this.handlers.onStatus(true);
       const hello = this.onOpenPayload?.();
@@ -55,11 +75,12 @@ export class PlaySocketClient {
 
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => {
-        this.send({ t: 'ping', ts: Date.now() });
+        if (this.ws === ws) this.send({ t: 'ping', ts: Date.now() });
       }, 5000);
     });
 
     ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(String(ev.data)) as ServerPlayMessage;
         this.handlers.onMessage(msg);
@@ -68,13 +89,24 @@ export class PlaySocketClient {
       }
     });
 
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (ev) => {
+      // Ignore close events from stale/replaced sockets so they never spawn duplicate loops.
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.handlers.onStatus(false);
-      if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
-      if (!this.closedManually) {
-        const jitter = Math.floor(Math.random() * 250);
-        const delay = Math.min(4000, this.backoffMs) + jitter;
-        this.backoffMs = Math.min(4000, this.backoffMs * 2);
+      if (this.pingTimer !== null) {
+        window.clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
+      // 4002 = host closed the room; 4000 = replaced by newer session. Do NOT auto-reconnect.
+      if (ev.code === 4002 || ev.code === 4000) {
+        this.closedManually = true;
+        return;
+      }
+      if (!this.closedManually && this.onOpenPayload) {
+        const jitter = Math.floor(Math.random() * 400);
+        const delay = Math.min(5000, this.backoffMs) + jitter;
+        this.backoffMs = Math.min(5000, this.backoffMs * 2);
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
       }
     });
