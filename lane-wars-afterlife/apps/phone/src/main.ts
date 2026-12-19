@@ -10,6 +10,11 @@ import {
   type TeamId,
 } from '@lane-wars/shared';
 import { FirstPersonRunnerCanvas } from './runnerCanvas.js';
+import {
+  GhostSpectatorFallback2D,
+  GhostSpectatorScene3D,
+  type GhostSpectatorRenderer,
+} from './scene3d/ghostSpectatorScene3d.js';
 import { RunnerScene3D, type RunnerRenderer } from './scene3d/runnerScene3d.js';
 import { PlaySocketClient } from './wsClient.js';
 
@@ -59,6 +64,13 @@ const ghostEnergyFill = el<HTMLElement>('ghost-energy-fill');
 const ghostReviveRow = el<HTMLElement>('ghost-revive-row');
 const ghostReviveLabel = el<HTMLElement>('ghost-revive-label');
 const ghostComboHint = el<HTMLElement>('ghost-combo-hint');
+const ghostWatchPill = el<HTMLElement>('ghost-watch-pill');
+const ghostCanvasEl = el<HTMLCanvasElement>('ghost-canvas');
+const ghostLabelsEl = el<HTMLElement>('ghost-labels');
+const ghostComboMeter = el<HTMLElement>('ghost-combo-meter');
+const ghostComboLabel = el<HTMLElement>('ghost-combo-label');
+const ghostComboTimer = el<HTMLElement>('ghost-combo-timer');
+const ghostComboFill = el<HTMLElement>('ghost-combo-fill');
 const laneButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lane-btn'));
 const hazardButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.haz-btn'));
 const resultScore = el<HTMLElement>('result-score');
@@ -81,6 +93,22 @@ function createRunnerRenderer(canvas: HTMLCanvasElement): RunnerRenderer {
 }
 
 const runnerCanvas = createRunnerRenderer(runnerCanvasEl);
+let ghostSpectator: GhostSpectatorRenderer | null = null;
+
+function ensureGhostSpectator(): GhostSpectatorRenderer {
+  if (ghostSpectator) return ghostSpectator;
+  try {
+    ghostSpectator = new GhostSpectatorScene3D(ghostCanvasEl, ghostLabelsEl);
+  } catch (err) {
+    console.warn('[ghost] WebGL unavailable, falling back to 2D spectator canvas:', err);
+    const fallbackCanvas = document.createElement('canvas');
+    fallbackCanvas.id = ghostCanvasEl.id;
+    fallbackCanvas.className = ghostCanvasEl.className;
+    ghostCanvasEl.replaceWith(fallbackCanvas);
+    ghostSpectator = new GhostSpectatorFallback2D(fallbackCanvas);
+  }
+  return ghostSpectator;
+}
 
 const hazardBanner = document.createElement('div');
 hazardBanner.className = 'hazard-banner hidden';
@@ -116,11 +144,20 @@ function saveStoredSession(session: StoredSession | null): void {
 }
 
 function showView(name: keyof typeof views): void {
+  document.body.dataset.view = name;
   for (const [key, node] of Object.entries(views)) {
     node.classList.toggle('hidden', key !== name);
   }
-  if (name === 'runner') runnerCanvas.start();
-  else runnerCanvas.stop();
+  if (name === 'runner') {
+    ghostSpectator?.stop();
+    runnerCanvas.start();
+  } else if (name === 'ghost') {
+    runnerCanvas.stop();
+    ensureGhostSpectator().start();
+  } else {
+    runnerCanvas.stop();
+    ghostSpectator?.stop();
+  }
 }
 
 function showToast(text: string): void {
@@ -201,12 +238,46 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
     if (firstLiving) selectedHauntLane = firstLiving;
   }
 
+  const watchedMeta = TEAM_META[selectedHauntLane];
+  const watchedGlyph =
+    watchedMeta.shape === 'circle' ? '●' : watchedMeta.shape === 'square' ? '■' : '▲';
+  ghostWatchPill.textContent = `WATCHING ${watchedGlyph} ${watchedMeta.label.toUpperCase()} (${ghost.laneAliveCounts[selectedHauntLane]})`;
+
+  const watchedCombo = ghost.laneCombo[selectedHauntLane];
+  const comboPct = Math.min(100, Math.round((watchedCombo.count / watchedCombo.target) * 100));
+  ghostComboFill.style.width = `${comboPct}%`;
+  ghostComboMeter.classList.toggle('hot', watchedCombo.count > 0);
+  ghostComboLabel.textContent =
+    watchedCombo.count > 0
+      ? `🔥 TRAM RUSH: ${watchedCombo.count} / ${watchedCombo.target} GHOSTS`
+      : `TRAM RUSH COMBO: 0 / ${watchedCombo.target}`;
+  ghostComboTimer.textContent =
+    watchedCombo.count > 0 && watchedCombo.remainingMs > 0
+      ? `${(watchedCombo.remainingMs / 1000).toFixed(1)}s left!`
+      : 'Stack traps together!';
+
+  ensureGhostSpectator().update({
+    lane: selectedHauntLane,
+    beat: ghost.beat,
+    beatProgress: ghost.beatProgress,
+    paused: ghost.paused || snap.paused,
+    obstacles: ghost.laneObstacles[selectedHauntLane],
+    hazards: ghost.laneHazards[selectedHauntLane],
+    runners: ghost.laneRunners[selectedHauntLane],
+  });
+
   for (const btn of laneButtons) {
     const lane = btn.dataset.lane as TeamId;
     const alive = ghost.livingLanes[lane];
+    const aliveNum = ghost.laneAliveCounts[lane];
+    const laneCombo = ghost.laneCombo[lane];
+    const meta = TEAM_META[lane];
+    const glyph = meta.shape === 'circle' ? '●' : meta.shape === 'square' ? '■' : '▲';
+    const fire = laneCombo.count >= 2 ? ' 🔥' : '';
+    btn.textContent = `${glyph} ${meta.label.toUpperCase()} (${aliveNum})${fire}`;
     btn.disabled = !alive;
     btn.classList.toggle('selected', selectedHauntLane === lane && alive);
-    btn.classList.toggle('combo-hot', ghost.comboHint === lane && alive);
+    btn.classList.toggle('combo-hot', (ghost.comboHint === lane || laneCombo.count >= 2) && alive);
   }
 
   const anyLiving = ghost.livingLanes.red || ghost.livingLanes.blue || ghost.livingLanes.green;
@@ -217,7 +288,7 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
     btn.disabled = !anyLiving || snap.paused || ghost.energy < cost || cdMs > 0;
     const costSpan = btn.querySelector('span');
     if (costSpan) {
-      costSpan.textContent = cdMs > 0 ? `${(cdMs / 1000).toFixed(1)}s` : String(cost);
+      costSpan.textContent = cdMs > 0 ? `${Math.max(0.1, cdMs / 1000).toFixed(1)}s` : String(cost);
     }
   }
 }
@@ -321,6 +392,7 @@ const socket = new PlaySocketClient({
         if (!msg.ok && msg.reason) showToast(msg.reason);
         else if (msg.ok) {
           vibrate(35);
+          ghostSpectator?.pulseDrop();
           showToast(`Haunted ${TEAM_META[msg.lane].label} (${msg.hazard})`);
         }
         return;

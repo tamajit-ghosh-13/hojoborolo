@@ -307,7 +307,7 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
     for (const [playerId, ws] of playerSockets) {
       const snap = serializePhone(room, playerId, now, shared);
       if (snap) sendJson(ws, snap, true);
-      const ghost = serializeGhostState(room, playerId);
+      const ghost = serializeGhostState(room, playerId, shared);
       if (ghost) sendJson(ws, ghost, true);
     }
   }

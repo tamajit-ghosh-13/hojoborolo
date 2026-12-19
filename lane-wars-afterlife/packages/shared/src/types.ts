@@ -80,6 +80,18 @@ export type PackRunnerTuple = [
   number,
 ];
 
+/**
+ * Compact per-runner tuple sent to fallen Ghosts for the live 3D Ghost Spectator Camera:
+ * [displayName, laneSlot(-1..1), distDelta, hearts, stateIdx]
+ */
+export type GhostSpectatorRunnerTuple = [string, number, number, number, number];
+
+export interface LaneComboStatus {
+  count: number;
+  target: number;
+  remainingMs: number;
+}
+
 export interface ProjectorObstacle {
   id: string;
   team: TeamId;

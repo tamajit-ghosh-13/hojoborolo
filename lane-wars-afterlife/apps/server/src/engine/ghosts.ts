@@ -17,6 +17,7 @@ import {
   type ActionType,
   type BaseHazardKind,
   type HazardKind,
+  type LaneComboStatus,
   type TeamId,
 } from '@lane-wars/shared';
 import {
@@ -364,21 +365,44 @@ export function settleHazardScore(
   }
 }
 
-export function getComboHintLane(state: RoomState): TeamId | null {
+export function getLaneComboStatuses(state: RoomState): Record<TeamId, LaneComboStatus> {
   const windowStart = state.elapsedMs - COMBO_WINDOW_MS;
-  let bestLane: TeamId | null = null;
-  let bestCount = 1;
+  const result: Record<TeamId, LaneComboStatus> = {
+    red: { count: 0, target: COMBO_MIN_GHOSTS, remainingMs: 0 },
+    blue: { count: 0, target: COMBO_MIN_GHOSTS, remainingMs: 0 },
+    green: { count: 0, target: COMBO_MIN_GHOSTS, remainingMs: 0 },
+  };
 
   for (const lane of TEAM_ORDER) {
     if (!isLaneAlive(state.players, lane)) continue;
     const contributors = new Set<string>();
+    let latestPlacedMs = -1;
     for (const h of state.ghostHazards) {
       if (h.lane === lane && !h.isCombo && h.placedAtMs >= windowStart) {
         for (const c of h.contributors) contributors.add(c);
+        if (h.placedAtMs > latestPlacedMs) latestPlacedMs = h.placedAtMs;
       }
     }
-    if (contributors.size > bestCount) {
-      bestCount = contributors.size;
+    if (contributors.size > 0 && latestPlacedMs >= 0) {
+      result[lane] = {
+        count: contributors.size,
+        target: COMBO_MIN_GHOSTS,
+        remainingMs: Math.max(0, Math.round(latestPlacedMs + COMBO_WINDOW_MS - state.elapsedMs)),
+      };
+    }
+  }
+  return result;
+}
+
+export function getComboHintLane(state: RoomState): TeamId | null {
+  const statuses = getLaneComboStatuses(state);
+  let bestLane: TeamId | null = null;
+  let bestCount = 1;
+
+  for (const lane of TEAM_ORDER) {
+    const s = statuses[lane];
+    if (s.count > bestCount) {
+      bestCount = s.count;
       bestLane = lane;
     }
   }

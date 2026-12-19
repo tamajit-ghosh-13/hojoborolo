@@ -216,8 +216,25 @@ const HazardCooldownsSchema = z.object({
   tram: z.number().min(0),
 });
 
+export const GhostSpectatorRunnerTupleSchema = z.tuple([
+  z.string(),
+  z.number().min(-1).max(1),
+  z.number(),
+  z.number().int().min(0),
+  z.number().int().min(0).max(6),
+]);
+
+export const LaneComboStatusSchema = z.object({
+  count: z.number().int().min(0),
+  target: z.number().int().min(1),
+  remainingMs: z.number().min(0),
+});
+
 export const GhostStateMessageSchema = z.object({
   t: z.literal('ghost_state'),
+  beat: z.number().int().min(0),
+  beatProgress: z.number().min(0).max(1),
+  paused: z.boolean(),
   energy: z.number().min(0),
   maxEnergy: z.number().min(1),
   cooldowns: HazardCooldownsSchema,
@@ -225,6 +242,31 @@ export const GhostStateMessageSchema = z.object({
     red: z.boolean(),
     blue: z.boolean(),
     green: z.boolean(),
+  }),
+  laneAliveCounts: z.object({
+    red: z.number().int().min(0),
+    blue: z.number().int().min(0),
+    green: z.number().int().min(0),
+  }),
+  laneCombo: z.object({
+    red: LaneComboStatusSchema,
+    blue: LaneComboStatusSchema,
+    green: LaneComboStatusSchema,
+  }),
+  laneObstacles: z.object({
+    red: z.array(UpcomingObstacleSchema),
+    blue: z.array(UpcomingObstacleSchema),
+    green: z.array(UpcomingObstacleSchema),
+  }),
+  laneHazards: z.object({
+    red: z.array(IncomingGhostHazardSchema),
+    blue: z.array(IncomingGhostHazardSchema),
+    green: z.array(IncomingGhostHazardSchema),
+  }),
+  laneRunners: z.object({
+    red: z.array(GhostSpectatorRunnerTupleSchema),
+    blue: z.array(GhostSpectatorRunnerTupleSchema),
+    green: z.array(GhostSpectatorRunnerTupleSchema),
   }),
   hauntPoints: z.number().min(0),
   legionPoints: z.number().min(0),

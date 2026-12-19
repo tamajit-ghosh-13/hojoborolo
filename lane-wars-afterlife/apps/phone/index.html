@@ -89,8 +89,8 @@
           <span id="ghost-score" class="score-pill">0 pts</span>
         </div>
 
-        <div class="card ghost-status-card">
-          <div class="window-header">
+        <div class="ghost-energy-bar">
+          <div class="ghost-energy-meta">
             <span class="window-title">SPOOK ENERGY</span>
             <span id="ghost-energy-label" class="beat-pill">45 / 100</span>
           </div>
@@ -100,14 +100,29 @@
           <div id="ghost-revive-row" class="revive-row hidden">
             <span id="ghost-revive-label">Legion Revival: 0 / 450</span>
           </div>
-          <div id="ghost-combo-hint" class="combo-hint hidden">COMBO BUILDING!</div>
         </div>
 
-        <div class="controls-dock">
+        <div id="ghost-stage" class="ghost-stage" aria-label="Live Ghost Spectator camera">
+          <canvas id="ghost-canvas"></canvas>
+          <div id="ghost-labels" class="ghost-labels"></div>
+          <div id="ghost-watch-pill" class="ghost-watch-pill">SPECTATING ● RED</div>
+          <div id="ghost-combo-hint" class="ghost-combo-overlay hidden">COMBO BUILDING!</div>
+        </div>
+
+        <div class="controls-dock ghost-dock">
           <div class="lane-selector" id="ghost-lanes">
             <button type="button" class="lane-btn" data-lane="red">● RED</button>
             <button type="button" class="lane-btn" data-lane="blue">■ BLUE</button>
             <button type="button" class="lane-btn" data-lane="green">▲ GREEN</button>
+          </div>
+          <div id="ghost-combo-meter" class="combo-meter">
+            <div class="combo-meter-row">
+              <span id="ghost-combo-label">TRAM RUSH COMBO: 0 / 5</span>
+              <span id="ghost-combo-timer" class="combo-timer">Stack traps together!</span>
+            </div>
+            <div class="combo-track">
+              <div id="ghost-combo-fill" class="combo-fill"></div>
+            </div>
           </div>
           <div class="hazard-grid" id="ghost-hazards">
             <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>12</span></button>

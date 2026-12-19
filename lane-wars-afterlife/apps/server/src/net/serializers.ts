@@ -5,9 +5,11 @@ import {
   RUNNER_STATES,
   SPOOK_MAX,
   TEAM_ORDER,
+  type GhostSpectatorRunnerTuple,
   type GhostStateMessage,
   type HostStateMessage,
   type IncomingGhostHazard,
+  type LaneComboStatus,
   type LeaderboardEntry,
   type PackRunnerTuple,
   type ProjectorGhostHazard,
@@ -18,12 +20,14 @@ import {
   type TeamPackSummary,
   type UpcomingObstacle,
 } from '@lane-wars/shared';
-import { getComboHintLane, isLaneAlive, isPlayerGhost } from '../engine/ghosts.js';
+import { getLaneComboStatuses, isLaneAlive, isPlayerGhost } from '../engine/ghosts.js';
 import { buildLeaderboard, computeTeamSummaries, type RoomState } from '../engine/phases.js';
 import { getObstacleAtBeat } from '../engine/road.js';
 
 export type SnapshotPayload = SnapshotMessage;
 export type ProjectorFramePayload = Extract<ServerProjectorMessage, { t: 'frame' }>;
+
+const MAX_GHOST_PREVIEW_RUNNERS_PER_LANE = 8;
 
 export interface PhoneTickCache {
   beatProgress: number;
@@ -31,6 +35,8 @@ export interface PhoneTickCache {
   teamAliveCounts: Record<TeamId, number>;
   laneObstacles: Record<TeamId, UpcomingObstacle[]>;
   laneHazards: Record<TeamId, IncomingGhostHazard[]>;
+  laneCombo: Record<TeamId, LaneComboStatus>;
+  laneRunners: Record<TeamId, GhostSpectatorRunnerTuple[]>;
 }
 
 export interface SharedTickCache extends PhoneTickCache {
@@ -72,6 +78,43 @@ function buildLaneHazards(state: RoomState): Record<TeamId, IncomingGhostHazard[
   return result;
 }
 
+function buildGhostLaneRunners(state: RoomState): Record<TeamId, GhostSpectatorRunnerTuple[]> {
+  const result: Record<TeamId, GhostSpectatorRunnerTuple[]> = { red: [], blue: [], green: [] };
+  const buckets: Record<TeamId, Array<{ name: string; slot: number; dist: number; hearts: number; stateIdx: number }>> = {
+    red: [],
+    blue: [],
+    green: [],
+  };
+  const avgDist: Record<TeamId, number> = { red: 0, blue: 0, green: 0 };
+
+  for (const p of state.players.values()) {
+    if (!p.alive) continue;
+    buckets[p.team].push({
+      name: p.displayName,
+      slot: Number(p.laneSlot.toFixed(2)),
+      dist: p.distance,
+      hearts: p.hearts,
+      stateIdx: Math.max(0, RUNNER_STATES.indexOf(p.animState)),
+    });
+    avgDist[p.team] += p.distance;
+  }
+
+  for (const team of TEAM_ORDER) {
+    const list = buckets[team];
+    if (list.length === 0) continue;
+    const center = avgDist[team] / list.length;
+    list.sort((a, b) => b.dist - a.dist);
+    result[team] = list.slice(0, MAX_GHOST_PREVIEW_RUNNERS_PER_LANE).map((r) => [
+      r.name,
+      r.slot,
+      Math.max(-24, Math.min(24, Math.round(r.dist - center))),
+      r.hearts,
+      r.stateIdx,
+    ]);
+  }
+  return result;
+}
+
 /**
  * Lightweight single-pass cache for individual phone action acks (zero leaderboard sort).
  */
@@ -91,6 +134,8 @@ export function buildPhoneTickCache(state: RoomState): PhoneTickCache {
     teamAliveCounts,
     laneObstacles: buildLaneObstacles(state, beatProgress),
     laneHazards: buildLaneHazards(state),
+    laneCombo: getLaneComboStatuses(state),
+    laneRunners: buildGhostLaneRunners(state),
   };
 }
 
@@ -182,16 +227,33 @@ export function serializePhone(
 /**
  * Serializes the Ghost Haunt panel payload for any fallen player.
  */
-export function serializeGhostState(state: RoomState, playerId: string): GhostStateMessage | null {
+export function serializeGhostState(
+  state: RoomState,
+  playerId: string,
+  shared?: PhoneTickCache | SharedTickCache,
+): GhostStateMessage | null {
   const player = state.players.get(playerId);
   if (!player || !isPlayerGhost(player)) return null;
 
+  const cache = shared ?? buildPhoneTickCache(state);
   const legion = state.teams[player.team];
   const cd = player.hazardCooldownsUntil;
   const rem = (until: number) => Math.max(0, Math.round(until - state.elapsedMs));
 
+  let comboHint: TeamId | null = null;
+  let bestCount = 1;
+  for (const lane of TEAM_ORDER) {
+    if (cache.laneCombo[lane].count > bestCount) {
+      bestCount = cache.laneCombo[lane].count;
+      comboHint = lane;
+    }
+  }
+
   return {
     t: 'ghost_state',
+    beat: state.beat,
+    beatProgress: cache.beatProgress,
+    paused: state.paused,
     energy: Math.floor(player.spookEnergy),
     maxEnergy: SPOOK_MAX,
     cooldowns: {
@@ -207,11 +269,16 @@ export function serializeGhostState(state: RoomState, playerId: string): GhostSt
       blue: isLaneAlive(state.players, 'blue'),
       green: isLaneAlive(state.players, 'green'),
     },
+    laneAliveCounts: cache.teamAliveCounts,
+    laneCombo: cache.laneCombo,
+    laneObstacles: cache.laneObstacles,
+    laneHazards: cache.laneHazards,
+    laneRunners: cache.laneRunners,
     hauntPoints: player.hauntPoints,
     legionPoints: legion.legionHauntPoints,
     revivalCost: REVIVAL_COST,
     canRevive: !legion.revivedOnce,
-    comboHint: getComboHintLane(state),
+    comboHint,
   };
 }
 
