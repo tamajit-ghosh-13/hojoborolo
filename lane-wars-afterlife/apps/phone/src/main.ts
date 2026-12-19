@@ -494,7 +494,13 @@ function renderSnapshot(snap: SnapshotMessage): void {
   renderTeamBadge(runnerTeamBadge, snap.team);
   runnerHearts.textContent = '♥'.repeat(snap.hearts) + '♡'.repeat(Math.max(0, snap.maxHearts - snap.hearts));
   runnerScore.textContent = `${snap.score} pts`;
-  runnerAlivePill.textContent = snap.paused ? 'PAUSED' : `Alive: ${snap.aliveCount}/${snap.playerCount}`;
+  const timeText =
+    typeof snap.remainingMs === 'number'
+      ? ` • ⏱ ${Math.floor(snap.remainingMs / 60000)}:${String(Math.floor((snap.remainingMs % 60000) / 1000)).padStart(2, '0')}`
+      : '';
+  runnerAlivePill.textContent = snap.paused
+    ? `PAUSED${timeText}`
+    : `Alive: ${snap.aliveCount}/${snap.playerCount}${timeText}`;
   dashLabel.textContent = `Dash: ${snap.dashCharges}`;
 
   const activeHaz = snap.ghostHazards[0];

@@ -1,6 +1,7 @@
 import {
   ACTION_ORDER,
   BEAT_MS,
+  MAX_MATCH_DURATION_S,
   REVIVAL_COST,
   RUNNER_STATES,
   SPOOK_MAX,
@@ -201,6 +202,7 @@ export function serializePhone(
   const cache = shared ?? buildPhoneTickCache(state);
   const dizzyRemainingMs =
     player.dizzyUntilMs > state.elapsedMs ? Math.round(player.dizzyUntilMs - state.elapsedMs) : 0;
+  const remainingMs = Math.max(0, Math.round(MAX_MATCH_DURATION_S * 1000 - state.elapsedMs));
 
   return {
     t: 'snapshot',
@@ -208,6 +210,7 @@ export function serializePhone(
     beat: state.beat,
     beatProgress: cache.beatProgress,
     beatEndsAt: serverTime + Math.max(0, BEAT_MS - state.beatElapsedMs),
+    remainingMs,
     serverTime,
     paused: state.paused,
     team: player.team,
@@ -347,6 +350,7 @@ export function serializeProjector(
     beat: state.beat,
     beatProgress: cache.beatProgress,
     elapsedMs: state.elapsedMs,
+    remainingMs: Math.max(0, Math.round(MAX_MATCH_DURATION_S * 1000 - state.elapsedMs)),
     paused: state.paused,
     roomCode: state.roomCode,
     joinUrl,
@@ -401,6 +405,7 @@ export function serializeHost(
     t: 'host_state',
     phase: state.phase,
     beat: state.beat,
+    remainingMs: Math.max(0, Math.round(MAX_MATCH_DURATION_S * 1000 - state.elapsedMs)),
     paused: state.paused,
     roomCode: state.roomCode,
     joinUrl,

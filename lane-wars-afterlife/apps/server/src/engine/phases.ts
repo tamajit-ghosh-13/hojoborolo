@@ -6,6 +6,7 @@ import {
   DASH_CHARGES_START,
   EVENT_LOG_LIMIT,
   HEARTS,
+  MAX_MATCH_DURATION_S,
   ROOM_CODE_LENGTH,
   SPOOK_START,
   TEAM_ORDER,
@@ -351,15 +352,17 @@ export function computeRevealBundle(state: RoomState): RevealBundle {
       return b.topDistance - a.topDistance;
     });
 
-  const winningTeam = sortedTeams[0]?.team ?? null;
-
   const survivorCandidate = [...playersArr].sort(
     (a, b) =>
       Number(b.alive) - Number(a.alive) ||
-      b.survivedBeats - a.survivedBeats ||
+      b.score - a.score ||
       b.hearts - a.hearts ||
-      b.distance - a.distance,
+      b.distance - a.distance ||
+      b.survivedBeats - a.survivedBeats,
   )[0];
+
+  // Surviving player with the highest points wins (also sets winningTeam when timer expires!).
+  const winningTeam = survivorCandidate?.team ?? sortedTeams[0]?.team ?? null;
 
   const lastSurvivor: LastSurvivorSummary | null = survivorCandidate
     ? {
@@ -627,13 +630,10 @@ export function stepSimulation(state: RoomState, deltaMs: number): TickResult {
     };
   }
 
-  if (nextState.phase === 'act1' && nextState.phaseElapsedMs >= ACT_I_DURATION_S * 1000) {
-    nextState = transitionPhase(nextState, 'act2');
-    phaseChangedTo = 'act2';
-  } else if (nextState.phase === 'act2' && nextState.phaseElapsedMs >= ACT_II_DURATION_S * 1000) {
-    nextState = transitionPhase(nextState, 'act3');
-    phaseChangedTo = 'act3';
-  } else if (nextState.phase === 'act3' && nextState.phaseElapsedMs >= ACT_III_DURATION_S * 1000) {
+  if (
+    nextState.elapsedMs >= MAX_MATCH_DURATION_S * 1000 ||
+    (nextState.phase === 'act3' && nextState.phaseElapsedMs >= ACT_III_DURATION_S * 1000)
+  ) {
     nextState = endMatch(nextState);
     return {
       state: nextState,
@@ -643,6 +643,14 @@ export function stepSimulation(state: RoomState, deltaMs: number): TickResult {
       phaseChangedTo: 'epilogue',
       matchEnded: true,
     };
+  }
+
+  if (nextState.phase === 'act1' && nextState.phaseElapsedMs >= ACT_I_DURATION_S * 1000) {
+    nextState = transitionPhase(nextState, 'act2');
+    phaseChangedTo = 'act2';
+  } else if (nextState.phase === 'act2' && nextState.phaseElapsedMs >= ACT_II_DURATION_S * 1000) {
+    nextState = transitionPhase(nextState, 'act3');
+    phaseChangedTo = 'act3';
   }
 
   return {

@@ -160,7 +160,11 @@ function renderHostState(state: HostStateMessage): void {
 
   phasePill.textContent = state.paused ? `${state.phase.toUpperCase()} • PAUSED` : state.phase.toUpperCase();
   phasePill.className = `pill ${state.paused ? 'phase-paused' : `phase-${state.phase}`}`;
-  beatPill.textContent = `Beat ${state.beat}`;
+  const timeText =
+    typeof state.remainingMs === 'number' && state.phase !== 'lobby' && state.phase !== 'epilogue'
+      ? ` • ⏱ ${Math.floor(state.remainingMs / 60000)}:${String(Math.floor((state.remainingMs % 60000) / 1000)).padStart(2, '0')}`
+      : '';
+  beatPill.textContent = `Beat ${state.beat}${timeText}`;
   connPill.textContent = `${state.connectedCount}/${state.playerCount} online • ${state.botCount} bots`;
 
   tickPill.textContent = `Tick p95: ${state.tickMsP95.toFixed(1)} ms`;

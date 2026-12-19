@@ -124,7 +124,11 @@ function updateBroadcastHud(frame: FrameMsg): void {
           : frame.phase === 'act3'
             ? `ACT III: SUDDEN DEATH • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
             : 'MATCH OVER';
-  phaseTitleEl.textContent = phaseLabel;
+  const timeText =
+    typeof frame.remainingMs === 'number' && frame.phase !== 'lobby' && frame.phase !== 'epilogue'
+      ? ` • ⏱ ${Math.floor(frame.remainingMs / 60000)}:${String(Math.floor((frame.remainingMs % 60000) / 1000)).padStart(2, '0')}`
+      : '';
+  phaseTitleEl.textContent = `${phaseLabel}${timeText}`;
   beatFillEl.style.width = `${Math.round(frame.beatProgress * 100)}%`;
 
   const totalGhosts =

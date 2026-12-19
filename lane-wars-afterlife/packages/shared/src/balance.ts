@@ -39,6 +39,9 @@ export const ACT_II_DURATION_S = 50;
 /** Act III ("Sudden Death") duration in seconds. */
 export const ACT_III_DURATION_S = 35;
 
+/** Hard safety cap for total active match duration in seconds (2-minute timer). */
+export const MAX_MATCH_DURATION_S = 120;
+
 /** Maximum Spook Energy a Ghost player can store. */
 export const SPOOK_MAX = 100;
 
