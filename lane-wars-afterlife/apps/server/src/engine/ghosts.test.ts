@@ -2,6 +2,7 @@ import {
   COMBO_BONUS_POINTS,
   GHOST_MULTIPLIER,
   HAUNT_TELEGRAPH_MS,
+  ORB_COOLDOWN_SHAVE_MS,
   ORB_SPOOK_GAIN,
   REVIVAL_COST,
 } from '@lane-wars/shared';
@@ -131,7 +132,7 @@ describe('ghosts', () => {
     const orb1 = harvestSoulOrb(room, 'b');
     expect(orb1.ok).toBe(true);
     expect(orb1.state.players.get('b')!.spookEnergy).toBe(30 + ORB_SPOOK_GAIN);
-    expect(orb1.state.players.get('b')!.hazardCooldownsUntil.tram).toBe(8500);
+    expect(orb1.state.players.get('b')!.hazardCooldownsUntil.tram).toBe(9000 - ORB_COOLDOWN_SHAVE_MS);
     // Cooldown blocks immediate second orb tap
     expect(harvestSoulOrb(orb1.state, 'b').ok).toBe(false);
 

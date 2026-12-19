@@ -37,7 +37,7 @@ const LANTERN_SPACING = 9.5;
 const LANTERN_PAIRS = 7;
 const TENT_SPACING = 14;
 const TENT_PAIRS = 5;
-const Z_PER_SEC = 13.5;
+const Z_PER_SEC_BASE = 18.5;
 
 const TEAM_PLANK_TINT: Record<TeamId, number> = {
   red: 0x5c2f3b,
@@ -607,9 +607,15 @@ export class RunnerScene3D implements RunnerRenderer {
     this.camera.updateProjectionMatrix();
   }
 
+  private getZPerSec(): number {
+    const beat = this.state?.beat ?? 0;
+    return Z_PER_SEC_BASE + Math.min(11.5, beat * 0.14);
+  }
+
   private syncObstacles(elapsedSinceSnapMs: number, spinPhase: number): void {
     const state = this.state;
     const seen = new Set<string>();
+    const zPerSec = this.getZPerSec();
 
     if (state) {
       for (const obs of state.obstacles) {
@@ -626,7 +632,7 @@ export class RunnerScene3D implements RunnerRenderer {
         }
 
         const etaNowMs = obs.etaMs - elapsedSinceSnapMs;
-        const z = -(etaNowMs / 1000) * Z_PER_SEC;
+        const z = -(etaNowMs / 1000) * zPerSec;
         entry.group.visible = z >= TRACK_MIN_Z + 2 && z <= 4.2;
         entry.group.position.set(0, 0, z);
 
@@ -654,6 +660,7 @@ export class RunnerScene3D implements RunnerRenderer {
   private syncHazards(elapsedSinceSnapMs: number, spinPhase: number): void {
     const state = this.state;
     const seen = new Set<string>();
+    const zPerSec = this.getZPerSec();
 
     if (state) {
       const count = state.ghostHazards.length;
@@ -672,7 +679,7 @@ export class RunnerScene3D implements RunnerRenderer {
           this.hazardLayer.add(group);
         }
 
-        const z = Math.max(TRACK_MIN_Z + 4, -(remMs / 1000) * 11.5 - (haz.isCombo ? 1.4 : 0));
+        const z = Math.max(TRACK_MIN_Z + 4, -(remMs / 1000) * (zPerSec * 0.92) - (haz.isCombo ? 1.4 : 0));
         const laneSpread = count === 1 ? 0 : (index - (count - 1) / 2) * 1.45;
         entry.group.visible = true;
         entry.group.position.set(laneSpread, 0, z);
@@ -715,7 +722,7 @@ export class RunnerScene3D implements RunnerRenderer {
 
     if (!paused) {
       this.animTimeSec += dtSec * speedMult;
-      this.scrollDistance += dtSec * Z_PER_SEC * speedMult;
+      this.scrollDistance += dtSec * this.getZPerSec() * speedMult;
     }
 
     // Wrap boardwalk planks seamlessly toward +Z

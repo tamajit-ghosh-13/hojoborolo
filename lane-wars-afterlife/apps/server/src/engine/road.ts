@@ -28,8 +28,8 @@ export function getObstacleAtBeat(seed: number, team: TeamId, beat: number): Obs
   const rand = mulberry32(hashSeed(seed, teamIdx + 1, beat));
   const spawnRoll = rand();
 
-  // Ramp density slightly as beats progress while staying bounded.
-  const ramp = Math.min(0.14, beat * 0.0012);
+  // Ramp density noticeably across the 3 acts while keeping brief breathers.
+  const ramp = Math.min(0.18, beat * 0.0022);
   if (spawnRoll >= OBSTACLE_SPAWN_RATE + ramp) {
     return null;
   }

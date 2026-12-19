@@ -1,4 +1,5 @@
 import {
+  BEAT_MS,
   RUNNER_STATES,
   TEAM_META,
   TEAM_ORDER,
@@ -688,7 +689,7 @@ export class ProjectorScene3D {
     const paused = !frame || frame.phase === 'lobby' || frame.phase === 'epilogue' || frame.paused;
     if (!paused) {
       this.animTimeSec += dtSec;
-      this.scrollDistance += dtSec * (Z_PER_BEAT / 1.2);
+      this.scrollDistance += dtSec * (Z_PER_BEAT / (BEAT_MS / 1000));
     }
 
     // Wrap boardwalk planks

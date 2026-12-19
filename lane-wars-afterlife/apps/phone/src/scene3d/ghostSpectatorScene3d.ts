@@ -46,7 +46,7 @@ const PLANK_COUNT = 50;
 const TRACK_MIN_Z = -56;
 const TRACK_MAX_Z = 10;
 const TRACK_SPAN = TRACK_MAX_Z - TRACK_MIN_Z;
-const Z_PER_SEC = 12.5;
+const Z_PER_SEC = 18.0;
 const LANTERN_SPACING = 9.5;
 const LANTERN_PAIRS = 7;
 

@@ -3,8 +3,8 @@
  * Every designer-tunable number lives here with a short rationale.
  */
 
-/** Duration of one action/obstacle beat in milliseconds. */
-export const BEAT_MS = 1200;
+/** Duration of one action/obstacle beat in milliseconds (snappy 3-min pitch pacing). */
+export const BEAT_MS = 850;
 
 /** Server simulation tick frequency in Hz. */
 export const TICK_HZ = 20;
@@ -28,31 +28,31 @@ export const DASH_CHARGES_START = 2;
 export const DASH_CHARGES_MAX = 3;
 
 /** Beats required to regenerate one dash charge. */
-export const DASH_REGEN_BEATS = 12;
+export const DASH_REGEN_BEATS = 8;
 
 /** Act I ("Warmup") duration in seconds. */
-export const ACT_I_DURATION_S = 60;
+export const ACT_I_DURATION_S = 30;
 
 /** Act II ("Speed Ramp") duration in seconds. */
-export const ACT_II_DURATION_S = 90;
+export const ACT_II_DURATION_S = 45;
 
 /** Act III ("Sudden Death") duration in seconds. */
-export const ACT_III_DURATION_S = 60;
+export const ACT_III_DURATION_S = 30;
 
 /** Maximum Spook Energy a Ghost player can store. */
 export const SPOOK_MAX = 100;
 
 /** Starting Spook Energy when becoming a Ghost. */
-export const SPOOK_START = 45;
+export const SPOOK_START = 55;
 
 /** Spook Energy regenerated per second. */
-export const SPOOK_REGEN_PER_S = 11;
+export const SPOOK_REGEN_PER_S = 16;
 
 /** Act III Sudden Death Spook Energy regen multiplier. */
-export const SPOOK_ACT3_MULTIPLIER = 1.5;
+export const SPOOK_ACT3_MULTIPLIER = 1.75;
 
 /** Fair telegraph warning duration before a Ghost hazard goes live, in milliseconds. */
-export const HAUNT_TELEGRAPH_MS = 800;
+export const HAUNT_TELEGRAPH_MS = 650;
 
 /** Spook Energy cost per Ghost hazard type. */
 export const HAUNT_COSTS = {
@@ -66,12 +66,12 @@ export const HAUNT_COSTS = {
 
 /** Per-hazard cooldown in milliseconds. */
 export const HAUNT_COOLDOWNS_MS = {
-  pothole: 2400,
-  banana: 1800,
-  fake_coin: 2600,
-  dhaka: 2800,
-  jhumka: 3200,
-  tram: 6000,
+  pothole: 1600,
+  banana: 1200,
+  fake_coin: 1800,
+  dhaka: 1900,
+  jhumka: 2200,
+  tram: 4000,
 } as const;
 
 /** Time window inside which multiple Ghost hazards on the same lane merge into Tram Rush. */
@@ -90,12 +90,12 @@ export const COMBO_BONUS_POINTS = 30;
 export const GHOST_MULTIPLIER = 1.5;
 
 /** Pooled Legion Haunt Points required to revive 1 fallen teammate with 1 heart. */
-export const REVIVAL_COST = 450;
+export const REVIVAL_COST = 240;
 
 /** Spook Energy gained and cooldown shaved (ms) when a Ghost taps a floating Soul Orb. */
-export const ORB_SPOOK_GAIN = 6;
-export const ORB_COOLDOWN_SHAVE_MS = 500;
-export const ORB_COOLDOWN_MS = 3500;
+export const ORB_SPOOK_GAIN = 8;
+export const ORB_COOLDOWN_SHAVE_MS = 600;
+export const ORB_COOLDOWN_MS = 2500;
 
 /** Duration (ms) of the Carnival Spin / dizzy camera effect from Jhumka traps. */
 export const DIZZY_DURATION_MS = 1800;
@@ -105,9 +105,9 @@ export const MAX_HAUNTS_PER_S = 3;
 
 /** Runner speed progression curve across beats. */
 export const SPEED_CURVE = {
-  base: 1.0,
-  perBeat: 0.009,
-  max: 2.25,
+  base: 1.15,
+  perBeat: 0.016,
+  max: 2.65,
 } as const;
 
 /** Survival bonus awarded per beat while a player is alive. */
@@ -120,10 +120,10 @@ export const DODGE_BONUS = 15;
 export const COIN_BONUS = 25;
 
 /** Probability an obstacle spawns on a given lane/beat. */
-export const OBSTACLE_SPAWN_RATE = 0.42;
+export const OBSTACLE_SPAWN_RATE = 0.64;
 
 /** Share of spawned road beats that are coin lines instead of hazards. */
-export const COIN_LINE_SHARE = 0.24;
+export const COIN_LINE_SHARE = 0.26;
 
 /** Maximum players permitted in a single room. */
 export const MAX_PLAYERS = 100;

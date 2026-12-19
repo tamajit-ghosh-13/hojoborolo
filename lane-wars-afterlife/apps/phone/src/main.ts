@@ -679,7 +679,7 @@ ghostSoulOrb.addEventListener('pointerdown', (ev) => {
   nextOrbSpawnPerf = performance.now() + 4200;
   vibrate(20);
   socket.send({ t: 'orb' });
-  showToast('✨ +6 Spook Energy!');
+  showToast('✨ +8 Spook Energy!');
 });
 
 btnNewMatch.addEventListener('click', () => {
