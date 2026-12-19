@@ -747,12 +747,11 @@ export class RunnerScene3D implements RunnerRenderer {
       rotor.rotation.z = this.animTimeSec * 0.14;
     }
 
-    // Runner animation & grounded shadow scaling (Blender GLB preferred, procedural fallback)
+    // Runner animation & grounded shadow scaling (Blender rigged GLB preferred, procedural fallback)
     let lift = 0;
     if (this.runnerGltf) {
       animateGltfRunner(this.runnerGltf, act, this.animTimeSec, paused);
-      const inner = this.runnerGltf.getObjectByName('gltfModel');
-      lift = Math.max(0, inner?.position.y ?? 0);
+      lift = Math.max(0, Number(this.runnerGltf.userData.animLift ?? 0));
     } else if (this.runnerRig) {
       animateRunnerRig(this.runnerRig, act, this.animTimeSec, paused);
       lift = Math.max(0, this.runnerRig.body.position.y - 1.02);

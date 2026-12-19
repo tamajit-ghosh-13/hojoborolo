@@ -125,7 +125,7 @@ function serveStaticDir(
     'cache-control': isImmutableAsset
       ? 'public, max-age=31536000, immutable'
       : isModelAsset
-        ? 'public, max-age=86400'
+        ? 'public, max-age=300, must-revalidate'
         : 'no-store',
   });
   fs.createReadStream(targetFile).pipe(res);

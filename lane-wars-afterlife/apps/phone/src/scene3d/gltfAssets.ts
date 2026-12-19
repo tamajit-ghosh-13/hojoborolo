@@ -1,6 +1,7 @@
 import type { ActionType, HazardKind, ObstacleKind, TeamId } from '@lane-wars/shared';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const RUNNER_FILES: Record<TeamId, string> = {
   red: 'red_acrobat.glb',
@@ -48,8 +49,16 @@ const ALL_FILES = Array.from(
 );
 
 const cache = new Map<string, THREE.Group>();
+const clipCache = new Map<string, Record<string, THREE.AnimationClip>>();
 const listeners = new Set<() => void>();
 let loadStarted = false;
+
+interface RunnerAnimController {
+  mixer: THREE.AnimationMixer;
+  actions: Record<string, THREE.AnimationAction>;
+  activeClip: string | null;
+  lastTimeSec: number;
+}
 
 function modelBaseUrl(): string {
   return window.location.pathname.startsWith('/projector') ? '/projector/models' : '/models';
@@ -67,14 +76,17 @@ export function startPreloadGltfAssets(onAnyLoaded?: () => void): void {
 
   for (const file of ALL_FILES) {
     loader.load(
-      `${base}/${file}`,
+      `${base}/${file}?v=rig2`,
       (gltf) => {
         const scene = gltf.scene;
         scene.traverse((child) => {
           if (child instanceof THREE.Mesh) {
             child.castShadow = false;
             child.receiveShadow = true;
-            // Slightly boost emissive response on stylized glowing trims/eyes
+            // Ensure skinned low-poly meshes never frustum-cull prematurely mid-jump
+            if (child instanceof THREE.SkinnedMesh) {
+              child.frustumCulled = false;
+            }
             const mat = child.material;
             if (mat instanceof THREE.MeshStandardMaterial && mat.emissiveIntensity > 0) {
               mat.emissiveIntensity = Math.min(2.2, Math.max(mat.emissiveIntensity, 0.85));
@@ -82,6 +94,15 @@ export function startPreloadGltfAssets(onAnyLoaded?: () => void): void {
           }
         });
         cache.set(file, scene);
+
+        if (gltf.animations && gltf.animations.length > 0) {
+          const map: Record<string, THREE.AnimationClip> = {};
+          for (const clip of gltf.animations) {
+            map[clip.name.toLowerCase()] = clip;
+          }
+          clipCache.set(file, map);
+        }
+
         for (const cb of listeners) cb();
       },
       undefined,
@@ -102,13 +123,42 @@ export function cloneRunnerGltf(team: TeamId): THREE.Group | null {
   if (!base) return null;
 
   const wrapper = new THREE.Group();
-  const model = base.clone(true);
-  // Blender exports front=-Y -> glTF +Z; rotate PI so runner faces -Z away from camera!
+  // SkeletonUtils.clone preserves SkinnedMesh bone bindings for every cloned runner!
+  const model = SkeletonUtils.clone(base) as THREE.Group;
   model.rotation.y = Math.PI;
   model.scale.setScalar(ASSET_SCALES[file] ?? 1.0);
   model.name = 'gltfModel';
   wrapper.add(model);
   wrapper.userData.isGltf = true;
+
+  const clips = clipCache.get(file);
+  if (clips) {
+    const mixer = new THREE.AnimationMixer(model);
+    const actions: Record<string, THREE.AnimationAction> = {};
+    for (const [name, clip] of Object.entries(clips)) {
+      const act = mixer.clipAction(clip);
+      if (name === 'jump' || name === 'slide') {
+        act.setLoop(THREE.LoopOnce, 1);
+        act.clampWhenFinished = true;
+      } else {
+        act.setLoop(THREE.LoopRepeat, Infinity);
+      }
+      actions[name] = act;
+    }
+    const ctrl: RunnerAnimController = {
+      mixer,
+      actions,
+      activeClip: null,
+      lastTimeSec: -1,
+    };
+    const startClip = actions.run ? 'run' : Object.keys(actions)[0] ?? null;
+    if (startClip && actions[startClip]) {
+      actions[startClip]!.play();
+      ctrl.activeClip = startClip;
+    }
+    wrapper.userData.animCtrl = ctrl;
+  }
+
   return wrapper;
 }
 
@@ -148,8 +198,17 @@ export function cloneHazardGltf(kind: HazardKind): THREE.Group | null {
   return wrapper;
 }
 
+function actionToClipName(action: ActionType, paused: boolean): string {
+  if (paused) return 'idle';
+  if (action === 'jump') return 'jump';
+  if (action === 'slide') return 'slide';
+  if (action === 'dash') return 'dash';
+  return 'run';
+}
+
 /**
- * Expressive whole-body squash/stretch + hop/lean/roll animation for static Blender GLB runners.
+ * Plays the real Blender skeletal animations (Run, Jump, Slide, Dash, Idle)
+ * with smooth 0.12s cross-fades via THREE.AnimationMixer.
  */
 export function animateGltfRunner(
   wrapper: THREE.Group,
@@ -157,32 +216,44 @@ export function animateGltfRunner(
   timeSec: number,
   paused: boolean,
 ): void {
+  const ctrl = wrapper.userData.animCtrl as RunnerAnimController | undefined;
   const model = wrapper.getObjectByName('gltfModel');
   if (!model) return;
+
+  if (ctrl) {
+    const dt =
+      ctrl.lastTimeSec < 0 ? 0.016 : Math.min(0.06, Math.max(0.0, timeSec - ctrl.lastTimeSec));
+    ctrl.lastTimeSec = timeSec;
+
+    const desired = actionToClipName(action, paused);
+    const nextAction = ctrl.actions[desired] ?? ctrl.actions.run;
+    const targetName = ctrl.actions[desired] ? desired : 'run';
+
+    if (nextAction && ctrl.activeClip !== targetName) {
+      const prevAction = ctrl.activeClip ? ctrl.actions[ctrl.activeClip] : undefined;
+      nextAction.reset();
+      nextAction.setEffectiveWeight(1);
+      if (targetName === 'run') nextAction.timeScale = 1.15;
+      else if (targetName === 'dash') nextAction.timeScale = 1.45;
+      else nextAction.timeScale = 1.05;
+      nextAction.play();
+      if (prevAction && prevAction !== nextAction) {
+        prevAction.crossFadeTo(nextAction, 0.12, false);
+      }
+      ctrl.activeClip = targetName;
+    }
+
+    // Track current hip height on wrapper userData for contact shadow scaling!
+    const hips = model.getObjectByName('Hips');
+    wrapper.userData.animLift = hips ? Math.max(0, hips.position.y - 0.95) : 0;
+
+    ctrl.mixer.update(dt);
+    return;
+  }
+
+  // Fallback squash/stretch only if unrigged GLB is ever loaded
   const t = paused ? 0 : timeSec;
   const stride = Math.sin(t * 11.5);
-  const hop = Math.abs(Math.cos(t * 11.5));
-
-  if (action === 'jump') {
-    model.position.y = THREE.MathUtils.lerp(model.position.y, 1.85, 0.24);
-    model.rotation.x = THREE.MathUtils.lerp(model.rotation.x, -0.24, 0.2);
-    model.rotation.z = THREE.MathUtils.lerp(model.rotation.z, 0, 0.2);
-    model.scale.lerp(new THREE.Vector3(0.92, 1.06, 0.92), 0.22);
-  } else if (action === 'slide') {
-    model.position.y = THREE.MathUtils.lerp(model.position.y, -0.18, 0.28);
-    model.rotation.x = THREE.MathUtils.lerp(model.rotation.x, 0.72, 0.26);
-    model.rotation.z = THREE.MathUtils.lerp(model.rotation.z, 0, 0.2);
-    model.scale.lerp(new THREE.Vector3(1.06, 0.72, 1.06), 0.25);
-  } else if (action === 'dash') {
-    model.position.y = THREE.MathUtils.lerp(model.position.y, 0.36 + hop * 0.12, 0.24);
-    model.rotation.x = THREE.MathUtils.lerp(model.rotation.x, -0.34, 0.24);
-    model.rotation.z = THREE.MathUtils.lerp(model.rotation.z, stride * 0.08, 0.24);
-    model.scale.lerp(new THREE.Vector3(0.94, 1.04, 1.08), 0.22);
-  } else {
-    const bounce = paused ? 0 : hop * 0.22;
-    model.position.y = THREE.MathUtils.lerp(model.position.y, bounce, 0.25);
-    model.rotation.x = THREE.MathUtils.lerp(model.rotation.x, -0.10, 0.2);
-    model.rotation.z = THREE.MathUtils.lerp(model.rotation.z, paused ? 0 : stride * 0.085, 0.22);
-    model.scale.lerp(new THREE.Vector3(0.96, 0.96, 0.96), 0.22);
-  }
+  model.position.y = paused ? 0 : Math.abs(Math.cos(t * 11.5)) * 0.2;
+  model.rotation.z = paused ? 0 : stride * 0.08;
 }
