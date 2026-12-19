@@ -7,7 +7,16 @@ const beatPill = document.getElementById('beat-pill') as HTMLElement;
 const connPill = document.getElementById('conn-pill') as HTMLElement;
 const tickPill = document.getElementById('tick-pill') as HTMLElement;
 const hostRoomCode = document.getElementById('host-room-code') as HTMLElement;
+const hostQr = document.getElementById('host-qr') as HTMLImageElement;
+const btnExpandQr = document.getElementById('btn-expand-qr') as HTMLButtonElement;
 const btnCopyUrl = document.getElementById('btn-copy-url') as HTMLButtonElement;
+const qrModal = document.getElementById('qr-modal') as HTMLElement;
+const modalQr = document.getElementById('modal-qr') as HTMLImageElement;
+const modalRoomCode = document.getElementById('modal-room-code') as HTMLElement;
+const modalJoinUrl = document.getElementById('modal-join-url') as HTMLElement;
+const btnModalClose = document.getElementById('btn-modal-close') as HTMLButtonElement;
+const btnModalCopy = document.getElementById('btn-modal-copy') as HTMLButtonElement;
+const btnModalNewRoom = document.getElementById('btn-modal-new-room') as HTMLButtonElement;
 const lanesSummary = document.getElementById('lanes-summary') as HTMLElement;
 const keyGate = document.getElementById('key-gate') as HTMLElement;
 const keyForm = document.getElementById('key-form') as HTMLFormElement;
@@ -17,6 +26,7 @@ const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
 const btnSkip = document.getElementById('btn-skip') as HTMLButtonElement;
 const btnEnd = document.getElementById('btn-end') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
+const btnNewRoom = document.getElementById('btn-new-room') as HTMLButtonElement;
 const btnBalance = document.getElementById('btn-balance') as HTMLButtonElement;
 const btnBots = document.getElementById('btn-bots') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
@@ -32,6 +42,29 @@ let latestState: HostStateMessage | null = null;
 let activeFilter: RosterFilter = 'all';
 let searchQuery = '';
 let hostKey = new URLSearchParams(window.location.search).get('key') ?? '';
+let lastRenderedRoomCode = '';
+
+function openQrModal(): void {
+  qrModal.classList.remove('hidden');
+}
+
+function closeQrModal(): void {
+  qrModal.classList.add('hidden');
+}
+
+async function copyJoinUrlToButton(btn: HTMLButtonElement, idleLabel: string): Promise<void> {
+  const url = latestState?.joinUrl;
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    btn.textContent = 'Copied ✓';
+    window.setTimeout(() => {
+      btn.textContent = idleLabel;
+    }, 1500);
+  } catch {
+    btn.textContent = url;
+  }
+}
 
 function sendCmd(cmd: HostCommand): void {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -116,6 +149,14 @@ function renderRoster(state: HostStateMessage): void {
 function renderHostState(state: HostStateMessage): void {
   latestState = state;
   hostRoomCode.textContent = state.roomCode;
+  modalRoomCode.textContent = state.roomCode;
+  modalJoinUrl.textContent = state.joinUrl;
+  if (state.roomCode !== lastRenderedRoomCode) {
+    lastRenderedRoomCode = state.roomCode;
+    const qrSrc = `/api/qr.svg?code=${encodeURIComponent(state.roomCode)}`;
+    hostQr.src = qrSrc;
+    modalQr.src = qrSrc;
+  }
 
   phasePill.textContent = state.paused ? `${state.phase.toUpperCase()} • PAUSED` : state.phase.toUpperCase();
   phasePill.className = `pill ${state.paused ? 'phase-paused' : `phase-${state.phase}`}`;
@@ -226,17 +267,21 @@ keyForm.addEventListener('submit', (ev) => {
   connectHost(hostKey);
 });
 
-btnCopyUrl.addEventListener('click', async () => {
-  const url = latestState?.joinUrl;
-  if (!url) return;
-  try {
-    await navigator.clipboard.writeText(url);
-    btnCopyUrl.textContent = 'Copied ✓';
-    window.setTimeout(() => {
-      btnCopyUrl.textContent = 'Copy Join URL';
-    }, 1500);
-  } catch {
-    btnCopyUrl.textContent = url;
+btnCopyUrl.addEventListener('click', () => {
+  void copyJoinUrlToButton(btnCopyUrl, 'Copy Join URL');
+});
+btnModalCopy.addEventListener('click', () => {
+  void copyJoinUrlToButton(btnModalCopy, 'Copy Join URL');
+});
+btnExpandQr.addEventListener('click', openQrModal);
+hostQr.addEventListener('click', openQrModal);
+btnModalClose.addEventListener('click', closeQrModal);
+qrModal.addEventListener('click', (ev) => {
+  if (ev.target === qrModal) closeQrModal();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !qrModal.classList.contains('hidden')) {
+    closeQrModal();
   }
 });
 
@@ -260,6 +305,8 @@ btnPause.addEventListener('click', () => {
 btnSkip.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'skip_act' }));
 btnEnd.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'end' }));
 btnReset.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'reset' }));
+btnNewRoom.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'new_room' }));
+btnModalNewRoom.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'new_room' }));
 btnBalance.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'balance_lanes' }));
 btnBots.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'add_bots', count: 10 }));
 btnMute.addEventListener('click', () => sendCmd({ t: 'host_cmd', cmd: 'mute' }));

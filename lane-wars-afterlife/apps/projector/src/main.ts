@@ -40,7 +40,9 @@ interface RisingGhost {
 const initialCanvas = document.getElementById('road-canvas') as HTMLCanvasElement;
 const labelLayer = document.getElementById('label-layer') as HTMLElement;
 const qrBox = document.getElementById('qr-box') as HTMLElement;
+const qrImgEl = qrBox.querySelector('img') as HTMLImageElement | null;
 const roomCodeEl = document.getElementById('room-code') as HTMLElement;
+let lastProjectorRoomCode = '';
 const playerCountEl = document.getElementById('player-count') as HTMLElement;
 const phaseBar = document.getElementById('phase-bar') as HTMLElement;
 const phaseTitleEl = document.getElementById('phase-title') as HTMLElement;
@@ -208,6 +210,10 @@ function connectProjector(): void {
       clockOffsetMs = msg.serverTime - Date.now();
       sfx.muted = msg.mute;
       roomCodeEl.textContent = msg.roomCode;
+      if (msg.roomCode !== lastProjectorRoomCode) {
+        lastProjectorRoomCode = msg.roomCode;
+        if (qrImgEl) qrImgEl.src = `/api/qr.svg?code=${encodeURIComponent(msg.roomCode)}`;
+      }
       playerCountEl.textContent = `${msg.playerCount} players`;
       qrBox.classList.toggle('compact', msg.phase !== 'lobby');
 

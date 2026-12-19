@@ -704,6 +704,28 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
           broadcastHost();
           return;
         }
+        case 'new_room': {
+          const nextSeed = Math.floor(Math.random() * 1_000_000);
+          rng = createRng(nextSeed);
+          let nextCode = generateRoomCode(rng);
+          while (nextCode === room.roomCode) {
+            nextCode = generateRoomCode(rng);
+          }
+          for (const sock of playerSockets.values()) {
+            sendJson(sock, {
+              t: 'error',
+              code: 'ROOM_CLOSED',
+              msg: 'Host created a new room. Scan the new QR code to join!',
+            });
+            sock.close(1000, 'New room created');
+          }
+          playerSockets.clear();
+          room = createRoomState(nextSeed, nextCode);
+          console.log(`[host] New room created: ${room.roomCode} (${getJoinUrl()})`);
+          broadcastProjector();
+          broadcastHost();
+          return;
+        }
         case 'add_bots': {
           const remaining = Math.max(0, MAX_PLAYERS - room.players.size);
           const count = Math.min(cmd.count ?? 10, remaining);

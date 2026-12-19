@@ -432,6 +432,7 @@ export const HostCommandSchema = z.object({
     'skip_act',
     'end',
     'reset',
+    'new_room',
     'add_bots',
     'balance_lanes',
     'kick',

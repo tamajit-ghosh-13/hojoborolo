@@ -21,11 +21,12 @@
         </div>
 
         <div class="join-card">
-          <img id="host-qr" src="/api/qr.svg" alt="Join QR code" />
+          <img id="host-qr" src="/api/qr.svg" alt="Join QR code" title="Click to expand QR code" />
           <div class="join-info">
             <div class="join-label">ROOM CODE</div>
             <div id="host-room-code" class="room-code">----</div>
             <div class="join-actions">
+              <button id="btn-expand-qr" type="button" class="btn-mini btn-expand">⛶ Expand QR</button>
               <button id="btn-copy-url" type="button" class="btn-mini">Copy Join URL</button>
               <a id="link-projector" class="btn-mini link-btn" href="/projector" target="_blank" rel="noopener">Open Projector ↗</a>
             </div>
@@ -70,7 +71,8 @@
             <button id="btn-mute" type="button">🔊 Mute: OFF</button>
             <button id="btn-motion" type="button">✦ Motion: ON</button>
             <button id="btn-end" type="button" class="danger">🏁 End / Reveal</button>
-            <button id="btn-reset" type="button">↻ New Match</button>
+            <button id="btn-reset" type="button" title="Replay with current players">↻ New Match</button>
+            <button id="btn-new-room" type="button" class="accent-btn" title="Generate a brand-new room code &amp; QR with 0 players">🆕 New Room</button>
           </div>
         </div>
       </section>
@@ -108,6 +110,25 @@
         <div id="roster-list" class="roster-list"></div>
       </section>
     </main>
+
+    <div id="qr-modal" class="qr-modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-room-code">
+      <div class="qr-modal-card">
+        <div class="qr-modal-head">
+          <div>
+            <div class="eyebrow">SCAN TO JOIN</div>
+            <div id="modal-room-code" class="modal-room-code">----</div>
+          </div>
+          <button id="btn-modal-close" type="button" class="btn-mini" aria-label="Close QR popup">✕ Close</button>
+        </div>
+        <img id="modal-qr" src="/api/qr.svg" alt="Expanded Join QR code" />
+        <div id="modal-join-url" class="modal-join-url"></div>
+        <div class="qr-modal-actions">
+          <button id="btn-modal-copy" type="button" class="primary">Copy Join URL</button>
+          <button id="btn-modal-new-room" type="button" class="accent-btn">🆕 New Room &amp; QR</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
