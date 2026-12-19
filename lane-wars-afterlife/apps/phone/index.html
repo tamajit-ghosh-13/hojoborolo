@@ -36,9 +36,16 @@
           <span id="lobby-team-badge" class="team-badge"></span>
           <span id="lobby-name" class="player-name"></span>
         </div>
-        <div class="card center-card">
-          <div class="pulse-ring"></div>
-          <h2>Waiting for Host</h2>
+        <div id="lobby-card" class="card center-card lobby-hero-card">
+          <div class="lobby-portrait-wrap">
+            <div id="lobby-halo" class="lobby-halo"></div>
+            <img id="lobby-portrait" class="lobby-portrait" src="/portraits/red.png" alt="Your lane character" />
+          </div>
+          <div id="lobby-class" class="lobby-class">CRIMSON ACROBAT</div>
+          <div class="lobby-wave-line" aria-live="polite">
+            <span class="wave-hand" aria-hidden="true">👋</span>
+            <span id="lobby-wave-text" class="wave-text">initialising battlefield ...</span>
+          </div>
           <p id="lobby-count" class="muted">Find your character on the projector…</p>
         </div>
       </section>

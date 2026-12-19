@@ -49,6 +49,40 @@ const joinError = el<HTMLElement>('join-error');
 const lobbyTeamBadge = el<HTMLElement>('lobby-team-badge');
 const lobbyName = el<HTMLElement>('lobby-name');
 const lobbyCount = el<HTMLElement>('lobby-count');
+const lobbyCard = el<HTMLElement>('lobby-card');
+const lobbyPortrait = el<HTMLImageElement>('lobby-portrait');
+const lobbyClass = el<HTMLElement>('lobby-class');
+const lobbyWaveText = el<HTMLElement>('lobby-wave-text');
+
+const TEAM_CLASS_LABEL: Record<TeamId, string> = {
+  red: 'CRIMSON ACROBAT',
+  blue: 'COBALT JESTER',
+  green: 'EMERALD MASQUERADE',
+};
+
+function initWaveText(text: string): void {
+  lobbyWaveText.replaceChildren();
+  Array.from(text).forEach((ch, idx) => {
+    const span = document.createElement('span');
+    span.className = 'wave-char';
+    span.textContent = ch === ' ' ? '\u00A0' : ch;
+    span.style.animationDelay = `${(idx * 0.055).toFixed(3)}s`;
+    lobbyWaveText.appendChild(span);
+  });
+}
+
+function renderLobbyHero(team: TeamId): void {
+  lobbyCard.classList.remove('team-red', 'team-blue', 'team-green');
+  lobbyCard.classList.add(`team-${team}`);
+  const desiredSrc = `/portraits/${team}.png`;
+  if (!lobbyPortrait.src.endsWith(desiredSrc)) {
+    lobbyPortrait.src = desiredSrc;
+  }
+  lobbyPortrait.alt = TEAM_CLASS_LABEL[team];
+  lobbyClass.textContent = TEAM_CLASS_LABEL[team];
+}
+
+initWaveText('initialising battlefield ...');
 const runnerTeamBadge = el<HTMLElement>('runner-team-badge');
 const runnerHearts = el<HTMLElement>('runner-hearts');
 const runnerScore = el<HTMLElement>('runner-score');
@@ -300,6 +334,7 @@ function renderSnapshot(snap: SnapshotMessage): void {
     pressedAction = null;
     showView('lobby');
     renderTeamBadge(lobbyTeamBadge, snap.team);
+    renderLobbyHero(snap.team);
     lobbyCount.textContent = `${snap.playerCount} players in room — look for your name on the projector!`;
     return;
   }
@@ -377,6 +412,9 @@ const socket = new PlaySocketClient({
       case 'welcome': {
         joinError.classList.add('hidden');
         lobbyName.textContent = msg.displayName;
+        renderTeamBadge(lobbyTeamBadge, msg.team);
+        renderLobbyHero(msg.team);
+        showView('lobby');
         saveStoredSession({ token: msg.token, roomCode: msg.roomCode, nick: msg.displayName });
         void requestWakeLock();
         return;
