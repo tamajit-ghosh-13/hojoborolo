@@ -438,6 +438,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     const rootObj = new THREE.Group();
     rootObj.add(board);
     if (gltf) {
+      gltf.userData.surfLocked = true;
       gltf.scale.setScalar(0.84);
       gltf.position.y = 0.12;
       gltf.rotation.y = 0.26;
@@ -702,12 +703,18 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
       const x = slot * 2.05;
       const z = Math.max(-7.5, Math.min(3.5, -distDelta * 0.28));
       entry.rootObj.visible = true;
-      entry.rootObj.position.set(x, 0, z);
+      entry.rootObj.position.x = x;
+      entry.rootObj.position.z = z;
       entry.shadow.visible = true;
       entry.shadow.position.set(x, 0.04, z);
       const act = runnerStateToAction(stateIdx);
       if (entry.gltf) animateGltfRunner(entry.gltf, act, dtSec, paused);
       else if (entry.rig) animateRunnerRig(entry.rig, act, this.animTimeSec + i * 0.4, paused);
+      const footLift = entry.gltf ? Number(entry.gltf.userData.surfFootLift ?? 0) : act === 'jump' ? 0.9 : 0;
+      const targetY = Math.min(1.45, footLift * 0.95) + (paused ? 0 : Math.sin(this.animTimeSec * 4.2 + i) * 0.06);
+      entry.rootObj.position.y = THREE.MathUtils.lerp(entry.rootObj.position.y, targetY, 0.22);
+      const targetPitch = act === 'jump' ? 0.24 : act === 'slide' ? -0.14 : 0.03;
+      entry.rootObj.rotation.x = THREE.MathUtils.lerp(entry.rootObj.rotation.x, targetPitch, 0.18);
       const isLast = runners.length === 1;
       const isBounty = hearts === 1;
       entry.nameEl.textContent = `${isLast ? '👑 ' : isBounty ? '🎯 ' : ''}${name}`;

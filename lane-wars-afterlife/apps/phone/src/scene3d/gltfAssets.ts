@@ -253,11 +253,42 @@ export function animateGltfRunner(
       ctrl.activeClip = targetName;
     }
 
-    // Track current hip height on wrapper userData for contact shadow scaling!
-    const hips = model.getObjectByName('Hips');
-    wrapper.userData.animLift = hips ? Math.max(0, hips.position.y - 0.95) : 0;
-
+    // Update mixer first, then track hip lift AND keep boots glued to the surfboard deck
+    // when the wrapper is mounted on a surfboard (surfLocked = true).
     ctrl.mixer.update(dt);
+
+    const hips = model.getObjectByName('Hips');
+    const hipY = hips ? hips.position.y : 0.95;
+    wrapper.userData.animLift = Math.max(0, hipY - 0.95);
+
+    if (wrapper.userData.surfLocked) {
+      model.updateMatrixWorld(true);
+      const footL = model.getObjectByName('Foot_L');
+      const footR = model.getObjectByName('Foot_R');
+      const hipsObj = hips ?? null;
+      const tmp = new THREE.Vector3();
+      const invModel = model.matrixWorld.clone().invert();
+      const localY = (obj: THREE.Object3D | null): number => {
+        if (!obj) return 0;
+        tmp.setFromMatrixPosition(obj.matrixWorld).applyMatrix4(invModel);
+        return tmp.y;
+      };
+      const curMinFoot =
+        footL && footR
+          ? Math.min(localY(footL), localY(footR))
+          : hipsObj
+            ? localY(hipsObj) - 0.95
+            : 0;
+      if (typeof wrapper.userData.restFootY !== 'number' && targetName !== 'jump') {
+        wrapper.userData.restFootY = curMinFoot;
+      }
+      const restY = typeof wrapper.userData.restFootY === 'number' ? wrapper.userData.restFootY : curMinFoot;
+      const footOffset = Math.max(0, curMinFoot - restY);
+      model.position.y = -footOffset * model.scale.y;
+      wrapper.userData.surfFootLift = footOffset * model.scale.y;
+    } else {
+      model.position.y = 0;
+    }
     return;
   }
 

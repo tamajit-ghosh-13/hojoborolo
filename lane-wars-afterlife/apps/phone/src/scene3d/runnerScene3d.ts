@@ -134,10 +134,16 @@ export class RunnerScene3D implements RunnerRenderer {
   private readonly hazardLayer = new THREE.Group();
 
   private readonly surfGroup = new THREE.Group();
+  private readonly splashRing: THREE.Mesh;
+  private splashPulseStartPerf = -10000;
   private surfboard: THREE.Group | null = null;
   private activeGesture: SurfGesture | null = null;
   private gestureStartPerf = 0;
   private gestureUntilPerf = 0;
+  private jumpStartPerf = -10000;
+  private jumpUntilPerf = -10000;
+  private wasJumping = false;
+  private landingSplashed = false;
   private runnerRig: RunnerRig | null = null;
   private runnerGltf: THREE.Group | null = null;
   private currentTeam: TeamId | null = null;
@@ -261,6 +267,21 @@ export class RunnerScene3D implements RunnerRenderer {
     this.dashStreaks = this.buildDashStreaks();
     this.scene.add(this.dashStreaks);
     this.scene.add(this.surfGroup);
+
+    // Expanding sea-foam splash ring on Ollie takeoff & splashdown
+    this.splashRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 1.35, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.splashRing.rotation.x = -Math.PI / 2;
+    this.splashRing.position.set(0, 0.06, 0.1);
+    this.scene.add(this.splashRing);
 
     this.scene.add(this.obstacleLayer);
     this.scene.add(this.hazardLayer);
@@ -469,6 +490,7 @@ export class RunnerScene3D implements RunnerRenderer {
     const gltf = cloneRunnerGltf(team);
     if (gltf) {
       this.runnerGltf = gltf;
+      this.runnerGltf.userData.surfLocked = true;
       this.runnerGltf.position.set(0, 0.14, 0);
       this.runnerGltf.rotation.y = 0.28;
       this.surfGroup.add(this.runnerGltf);
@@ -505,7 +527,14 @@ export class RunnerScene3D implements RunnerRenderer {
   triggerLocalAction(action: ActionType): void {
     if (!this.state) return;
     this.state.optimisticAction = action;
-    this.state.actionUntilPerf = performance.now() + 750;
+    this.state.actionUntilPerf = performance.now() + 780;
+    if (action === 'jump') {
+      const now = performance.now();
+      this.jumpStartPerf = now;
+      this.jumpUntilPerf = now + 760;
+      this.landingSplashed = false;
+      this.splashPulseStartPerf = now;
+    }
   }
 
   triggerGesture(gesture: SurfGesture): void {
@@ -722,21 +751,73 @@ export class RunnerScene3D implements RunnerRenderer {
       rotor.rotation.z = this.animTimeSec * 0.14;
     }
 
-    // Runner animation + surfboard bobbing + hilarious gesture tricks!
-    let lift = 0;
+    // Runner animation (feet glued to surfboard deck via surfLocked = true!)
     if (this.runnerGltf) {
       animateGltfRunner(this.runnerGltf, act, dtSec, paused);
-      lift = Math.max(0, Number(this.runnerGltf.userData.animLift ?? 0));
     } else if (this.runnerRig) {
       animateRunnerRig(this.runnerRig, act, this.animTimeSec, paused);
-      lift = Math.max(0, this.runnerRig.body.position.y - 1.02);
+      // Keep procedural rig feet grounded on the board during Jump too
+      if (act === 'jump') {
+        this.runnerRig.root.position.y = 0.14;
+      }
     }
 
+    // Trigger Ollie curve if server snapshot reports jump without prior local tap
+    if (act === 'jump' && !this.wasJumping && nowPerf >= this.jumpUntilPerf) {
+      this.jumpStartPerf = nowPerf;
+      this.jumpUntilPerf = nowPerf + 760;
+      this.landingSplashed = false;
+      this.splashPulseStartPerf = nowPerf;
+    }
+    this.wasJumping = act === 'jump';
+
+    // 5-phase Surf Ollie Biomechanics (board + rider launch & land together!)
     const waveBob = paused ? 0 : Math.sin(this.animTimeSec * 4.6) * 0.08;
     const carveRoll = paused ? 0 : Math.sin(this.animTimeSec * 2.8) * 0.09;
+    let jumpAirY = 0;
+    let jumpPitchX = 0;
+    let jumpRollZ = 0;
+    let jumpYawY = 0;
+
+    if (nowPerf < this.jumpUntilPerf && !paused) {
+      const t = Math.min(1, Math.max(0, (nowPerf - this.jumpStartPerf) / 760));
+      if (t < 0.13) {
+        // Phase 1: Pre-load crouch pressing tail into wave
+        const k = t / 0.13;
+        jumpAirY = -0.09 * Math.sin(k * Math.PI * 0.5);
+        jumpPitchX = 0.12 * k;
+      } else if (t < 0.88) {
+        // Phase 2-4: Crisp parabolic Ollie arc (snap nose up -> level/bank -> nose-down entry!)
+        const u = (t - 0.13) / 0.75;
+        jumpAirY = 4 * 1.72 * u * (1 - u);
+        if (u < 0.28) {
+          const k = u / 0.28;
+          jumpPitchX = 0.12 + 0.34 * Math.sin(k * Math.PI * 0.5); // tail snap nose-up ~26 deg!
+        } else if (u < 0.65) {
+          const k = (u - 0.28) / 0.37;
+          jumpPitchX = THREE.MathUtils.lerp(0.46, -0.04, k); // level out mid-air
+          jumpRollZ = 0.22 * Math.sin(k * Math.PI); // stylish heel-carve bank
+          jumpYawY = 0.16 * Math.sin(k * Math.PI); // subtle surf tweak
+        } else {
+          const k = (u - 0.65) / 0.35;
+          jumpPitchX = THREE.MathUtils.lerp(-0.04, -0.24, k); // nose down for smooth wave entry
+        }
+      } else {
+        // Phase 5: Splash absorption knee-bend dip
+        if (!this.landingSplashed) {
+          this.landingSplashed = true;
+          this.splashPulseStartPerf = nowPerf;
+        }
+        const k = (t - 0.88) / 0.12;
+        jumpAirY = -0.14 * Math.sin(k * Math.PI);
+        jumpPitchX = -0.12 * (1 - k);
+      }
+    }
+
+    const lift = Math.max(0, jumpAirY);
     let gSpinY = 0;
     let gRollZ = 0;
-    let gPitchX = act === 'jump' ? 0.22 : act === 'slide' ? -0.18 : 0.04;
+    let gPitchX = act === 'slide' ? -0.16 : 0.04;
     let gBounceY = 0;
     if (this.activeGesture && nowPerf < this.gestureUntilPerf) {
       const p = (nowPerf - this.gestureStartPerf) / 1100;
@@ -759,18 +840,39 @@ export class RunnerScene3D implements RunnerRenderer {
     } else {
       this.activeGesture = null;
     }
+
+    const totalAirY = lift + gBounceY;
     this.surfGroup.position.set(
       Math.sin(this.animTimeSec * 2.2) * (paused ? 0 : 0.14),
-      waveBob + lift * 0.5 + gBounceY,
+      waveBob + jumpAirY + gBounceY,
       0,
     );
-    this.surfGroup.rotation.set(gPitchX, gSpinY, carveRoll + gRollZ);
+    this.surfGroup.rotation.set(
+      gPitchX + jumpPitchX,
+      gSpinY + jumpYawY,
+      carveRoll + gRollZ + jumpRollZ,
+    );
+
     if (this.surfboard) {
       const wake = this.surfboard.getObjectByName('surfWake');
       if (wake) {
-        const ws = 0.9 + Math.sin(this.animTimeSec * 14) * 0.14;
-        wake.scale.set(ws, 1, act === 'dash' ? 1.45 : 1.0);
+        // Hide water wake cleanly while airborne; flare white spray on landing & dash!
+        wake.visible = totalAirY < 0.28;
+        const flare = nowPerf - this.splashPulseStartPerf < 280 ? 1.55 : 1.0;
+        const ws = (0.9 + Math.sin(this.animTimeSec * 14) * 0.14) * flare;
+        wake.scale.set(ws, 1, (act === 'dash' ? 1.45 : 1.0) * flare);
       }
+    }
+
+    // Animate sea-foam splash ring on Ollie takeoff & landing
+    const splashAge = (nowPerf - this.splashPulseStartPerf) / 420;
+    const splashMat = this.splashRing.material as THREE.MeshBasicMaterial;
+    if (splashAge >= 0 && splashAge < 1) {
+      const s = 0.75 + splashAge * 2.25;
+      this.splashRing.scale.set(s, s, 1);
+      splashMat.opacity = (1 - splashAge) * 0.78;
+    } else {
+      splashMat.opacity = 0;
     }
     const shadowScale = Math.max(0.45, 1 - lift * 0.25);
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);

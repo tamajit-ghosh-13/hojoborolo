@@ -247,6 +247,38 @@ export function animateGltfRunner(
     }
 
     ctrl.mixer.update(dt);
+
+    const hips = model.getObjectByName('Hips');
+    wrapper.userData.animLift = hips ? Math.max(0, hips.position.y - 0.95) : 0;
+
+    if (wrapper.userData.surfLocked) {
+      model.updateMatrixWorld(true);
+      const footL = model.getObjectByName('Foot_L');
+      const footR = model.getObjectByName('Foot_R');
+      const tmp = new THREE.Vector3();
+      const invModel = model.matrixWorld.clone().invert();
+      const localY = (obj: THREE.Object3D | null): number => {
+        if (!obj) return 0;
+        tmp.setFromMatrixPosition(obj.matrixWorld).applyMatrix4(invModel);
+        return tmp.y;
+      };
+      const curMinFoot =
+        footL && footR
+          ? Math.min(localY(footL), localY(footR))
+          : hips
+            ? localY(hips) - 0.95
+            : 0;
+      if (typeof wrapper.userData.restFootY !== 'number' && targetName !== 'jump') {
+        wrapper.userData.restFootY = curMinFoot;
+      }
+      const restY =
+        typeof wrapper.userData.restFootY === 'number' ? wrapper.userData.restFootY : curMinFoot;
+      const footOffset = Math.max(0, curMinFoot - restY);
+      model.position.y = -footOffset * model.scale.y;
+      wrapper.userData.surfFootLift = footOffset * model.scale.y;
+    } else {
+      model.position.y = 0;
+    }
     return;
   }
 

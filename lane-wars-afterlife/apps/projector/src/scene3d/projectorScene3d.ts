@@ -570,6 +570,7 @@ export class ProjectorScene3D {
           const rootObj = new THREE.Group();
           rootObj.add(makeProjSurfboard(team));
           if (gltf) {
+            gltf.userData.surfLocked = true;
             gltf.position.y = 0.14;
             gltf.rotation.y = 0.25;
             rootObj.add(gltf);
@@ -597,13 +598,19 @@ export class ProjectorScene3D {
         const z = Math.max(-14, Math.min(7.5, row * 2.1 - distDelta * 0.22 - 1.5));
         entry.rootObj.visible = true;
         entry.rootObj.scale.setScalar(scale);
-        entry.rootObj.position.set(x, 0, z);
+        entry.rootObj.position.x = x;
+        entry.rootObj.position.z = z;
         entry.shadow.visible = true;
         entry.shadow.scale.setScalar(scale);
         entry.shadow.position.set(x, 0.04, z);
         const act = runnerStateToAction(stateIdx);
         if (entry.gltf) animateGltfRunner(entry.gltf, act, dtSec, paused);
         else if (entry.rig) animateProjectorRunner(entry.rig, act, this.animTimeSec + idx * 0.35, paused);
+        const footLift = entry.gltf ? Number(entry.gltf.userData.surfFootLift ?? 0) : act === 'jump' ? 0.95 : 0;
+        const targetY = Math.min(1.5, footLift) + (paused ? 0 : Math.sin(this.animTimeSec * 4.0 + idx) * 0.06);
+        entry.rootObj.position.y = THREE.MathUtils.lerp(entry.rootObj.position.y, targetY, 0.24);
+        const targetPitch = act === 'jump' ? 0.26 : act === 'slide' ? -0.14 : 0.03;
+        entry.rootObj.rotation.x = THREE.MathUtils.lerp(entry.rootObj.rotation.x, targetPitch, 0.18);
 
         entry.nameEl.textContent = name;
         entry.heartsEl.textContent = hearts > 0 && hearts <= 3 ? '♥'.repeat(hearts) : '';
