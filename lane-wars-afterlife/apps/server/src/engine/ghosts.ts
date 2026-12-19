@@ -9,6 +9,9 @@ import {
   HAUNT_SLOWDOWN_POINTS,
   HAUNT_TELEGRAPH_MS,
   HAUNT_WASTE_PENALTY,
+  ORB_COOLDOWN_MS,
+  ORB_COOLDOWN_SHAVE_MS,
+  ORB_SPOOK_GAIN,
   REVIVAL_COST,
   SPOOK_ACT3_MULTIPLIER,
   SPOOK_MAX,
@@ -18,6 +21,7 @@ import {
   type BaseHazardKind,
   type HazardKind,
   type LaneComboStatus,
+  type ObstacleKind,
   type TeamId,
 } from '@lane-wars/shared';
 import {
@@ -75,6 +79,16 @@ export function isLethalGhostHazard(hazard: HazardKind): boolean {
   return hazard === 'tram' || hazard === 'tram_rush';
 }
 
+export function isImpossibleFork(obstacle: ObstacleKind | null, hazard: HazardKind): boolean {
+  if (obstacle === 'barrier_jump') {
+    return hazard === 'dhaka' || hazard === 'jhumka';
+  }
+  if (obstacle === 'overhead_slide') {
+    return hazard === 'pothole' || hazard === 'banana' || hazard === 'tram' || hazard === 'tram_rush';
+  }
+  return false;
+}
+
 export function isLaneAlive(players: ReadonlyMap<string, PlayerState>, team: TeamId): boolean {
   for (const p of players.values()) {
     if (p.team === team && p.alive) return true;
@@ -106,7 +120,7 @@ function awardGhostPoints(
 }
 
 /**
- * When a team's pooled Ghost Legion points hit REVIVAL_COST, revives the earliest
+ * When a team's pooled Ghost Legion points hit REVIVAL_COST, revives the top-haunting
  * fallen teammate on that lane with 1 heart (once per team).
  */
 export function tryTriggerLegionRevivals(
@@ -124,10 +138,17 @@ export function tryTriggerLegionRevivals(
     let candidate: PlayerState | null = null;
     for (const p of players.values()) {
       if (p.team !== team || p.alive) continue;
-      if (
-        !candidate ||
-        (p.diedAtBeat ?? Number.MAX_SAFE_INTEGER) < (candidate.diedAtBeat ?? Number.MAX_SAFE_INTEGER)
-      ) {
+      if (!candidate) {
+        candidate = p;
+        continue;
+      }
+      if (p.hauntPoints !== candidate.hauntPoints) {
+        if (p.hauntPoints > candidate.hauntPoints) candidate = p;
+        continue;
+      }
+      const pBeat = p.diedAtBeat ?? Number.MAX_SAFE_INTEGER;
+      const cBeat = candidate.diedAtBeat ?? Number.MAX_SAFE_INTEGER;
+      if (pBeat < cBeat || (pBeat === cBeat && p.id < candidate.id)) {
         candidate = p;
       }
     }
@@ -322,6 +343,49 @@ export function regenSpookEnergy(state: RoomState, deltaMs: number): RoomState {
 }
 
 /**
+ * Lets an active Ghost tap a floating Soul Orb to gain Spook Energy and shave cooldowns.
+ */
+export function harvestSoulOrb(
+  state: RoomState,
+  playerId: string,
+): { ok: boolean; state: RoomState; energy?: number } {
+  const activePhase = state.phase === 'act1' || state.phase === 'act2' || state.phase === 'act3';
+  if (!activePhase || state.paused) {
+    return { ok: false, state };
+  }
+  const player = state.players.get(playerId);
+  if (!player || player.alive) {
+    return { ok: false, state };
+  }
+  if (state.elapsedMs - player.lastOrbAtMs < ORB_COOLDOWN_MS) {
+    return { ok: false, state };
+  }
+
+  const nextEnergy = Math.min(SPOOK_MAX, player.spookEnergy + ORB_SPOOK_GAIN);
+  const nextCooldowns = { ...player.hazardCooldownsUntil };
+  for (const key of Object.keys(nextCooldowns) as BaseHazardKind[]) {
+    nextCooldowns[key] = Math.max(0, nextCooldowns[key] - ORB_COOLDOWN_SHAVE_MS);
+  }
+
+  const nextPlayers = new Map(state.players);
+  nextPlayers.set(playerId, {
+    ...player,
+    spookEnergy: nextEnergy,
+    lastOrbAtMs: state.elapsedMs,
+    hazardCooldownsUntil: nextCooldowns,
+  });
+
+  return {
+    ok: true,
+    energy: nextEnergy,
+    state: {
+      ...state,
+      players: nextPlayers,
+    },
+  };
+}
+
+/**
  * Splits pending Ghost hazards into live hazards for a lane at the beat boundary.
  */
 export function partitionDueHazards(
@@ -339,28 +403,47 @@ export function partitionDueHazards(
 }
 
 /**
- * Awards Ghost points after evaluating a due hazard against all living runners in a lane.
+ * Awards Ghost points after evaluating a due hazard against all living runners in a lane,
+ * and records immediate hit/kill/fork feedback for contributing Ghosts.
  */
 export function settleHazardScore(
   hazard: PendingGhostHazard,
   hitCount: number,
   slowCount: number,
+  kills: string[],
+  bountyHits: number,
+  isFork: boolean,
+  elapsedMs: number,
   nextPlayers: Map<string, PlayerState>,
   nextTeams: Record<TeamId, TeamLegionState>,
 ): void {
+  let rawPts = -HAUNT_WASTE_PENALTY;
   if (hitCount > 0) {
-    const pts = HAUNT_DAMAGE_POINTS + Math.min(40, (hitCount - 1) * 8);
-    for (const cId of hazard.contributors) {
-      awardGhostPoints(nextPlayers, nextTeams, cId, pts);
-    }
+    rawPts =
+      HAUNT_DAMAGE_POINTS +
+      Math.min(40, (hitCount - 1) * 8) +
+      kills.length * 25 +
+      bountyHits * 15 +
+      (isFork ? 15 : 0);
   } else if (slowCount > 0) {
-    const pts = HAUNT_SLOWDOWN_POINTS + Math.min(25, (slowCount - 1) * 4);
-    for (const cId of hazard.contributors) {
-      awardGhostPoints(nextPlayers, nextTeams, cId, pts);
-    }
-  } else {
-    for (const cId of hazard.contributors) {
-      awardGhostPoints(nextPlayers, nextTeams, cId, -HAUNT_WASTE_PENALTY);
+    rawPts = HAUNT_SLOWDOWN_POINTS + Math.min(25, (slowCount - 1) * 4) + bountyHits * 8;
+  }
+
+  for (const cId of hazard.contributors) {
+    awardGhostPoints(nextPlayers, nextTeams, cId, rawPts);
+    const contributor = nextPlayers.get(cId);
+    if (contributor) {
+      contributor.lastHauntOutcome = {
+        id: hazard.id,
+        lane: hazard.lane,
+        hazard: hazard.hazard,
+        hits: hitCount,
+        slows: slowCount,
+        kills: kills.slice(0, 3),
+        points: rawPts > 0 ? Math.round(rawPts * GHOST_MULTIPLIER) : rawPts,
+        isFork,
+        expiresAtMs: elapsedMs + 2800,
+      };
     }
   }
 }

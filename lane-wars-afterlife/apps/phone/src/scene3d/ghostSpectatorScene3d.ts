@@ -34,6 +34,7 @@ export interface GhostSpectatorState {
 export interface GhostSpectatorRenderer {
   update(next: GhostSpectatorState): void;
   pulseDrop(): void;
+  triggerHitShockwave(isKill: boolean): void;
   start(): void;
   stop(): void;
   dispose?(): void;
@@ -174,6 +175,8 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
   private animTimeSec = 0;
   private lanePanKick = 0;
   private dropPulseUntilPerf = 0;
+  private hitShakeUntilPerf = 0;
+  private hitShakePower = 0.25;
   private lastCssW = 0;
   private lastCssH = 0;
   private rafId: number | null = null;
@@ -491,6 +494,13 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     this.dropPulseUntilPerf = performance.now() + 520;
   }
 
+  triggerHitShockwave(isKill: boolean): void {
+    const now = performance.now();
+    this.dropPulseUntilPerf = now + 680;
+    this.hitShakeUntilPerf = now + (isKill ? 420 : 260);
+    this.hitShakePower = isKill ? 0.36 : 0.18;
+  }
+
   start(): void {
     if (this.rafId !== null || this.disposed) return;
     this.lastFramePerf = performance.now();
@@ -664,7 +674,14 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     this.lanePanKick = Math.max(0, this.lanePanKick - dtSec * 3.2);
     const swayX = Math.sin(this.animTimeSec * 0.75) * 0.55;
     const swayY = Math.cos(this.animTimeSec * 1.1) * 0.22;
-    this.camera.position.set(1.85 + swayX + this.lanePanKick * 1.6, 7.6 + swayY, 11.4);
+    let shakeX = 0;
+    let shakeY = 0;
+    if (nowPerf < this.hitShakeUntilPerf) {
+      const fade = (this.hitShakeUntilPerf - nowPerf) / 420;
+      shakeX = Math.sin(nowPerf * 0.08) * this.hitShakePower * fade;
+      shakeY = Math.cos(nowPerf * 0.11) * this.hitShakePower * 0.65 * fade;
+    }
+    this.camera.position.set(1.85 + swayX + this.lanePanKick * 1.6 + shakeX, 7.6 + swayY + shakeY, 11.4);
     this.camera.lookAt(0, 1.0, -9.5);
 
     // Impact ring pulse when player drops a trap
@@ -697,8 +714,12 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
       const act = runnerStateToAction(stateIdx);
       if (entry.gltf) animateGltfRunner(entry.gltf, act, dtSec, paused);
       else if (entry.rig) animateRunnerRig(entry.rig, act, this.animTimeSec + i * 0.4, paused);
-      entry.nameEl.textContent = name;
+      const isLast = runners.length === 1;
+      const isBounty = hearts === 1;
+      entry.nameEl.textContent = `${isLast ? '👑 ' : isBounty ? '🎯 ' : ''}${name}`;
       entry.heartsEl.textContent = '♥'.repeat(Math.min(3, Math.max(0, hearts)));
+      entry.labelEl.classList.toggle('bounty', isBounty);
+      entry.labelEl.classList.toggle('last-survivor', isLast);
       entry.labelEl.style.display = 'flex';
     }
     for (let i = runners.length; i < this.runnerSlots.length; i += 1) {
@@ -766,6 +787,10 @@ export class GhostSpectatorFallback2D implements GhostSpectatorRenderer {
 
   pulseDrop(): void {
     // Visual pulse omitted in minimal 2D fallback.
+  }
+
+  triggerHitShockwave(_isKill: boolean): void {
+    // Shockwave omitted in minimal 2D fallback.
   }
 
   start(): void {

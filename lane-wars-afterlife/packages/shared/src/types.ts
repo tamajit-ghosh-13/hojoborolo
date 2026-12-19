@@ -92,6 +92,17 @@ export interface LaneComboStatus {
   remainingMs: number;
 }
 
+export interface HauntOutcomeSummary {
+  id: string;
+  lane: TeamId;
+  hazard: HazardKind;
+  hits: number;
+  slows: number;
+  kills: string[];
+  points: number;
+  isFork: boolean;
+}
+
 export interface ProjectorObstacle {
   id: string;
   team: TeamId;

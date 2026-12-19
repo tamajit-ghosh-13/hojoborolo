@@ -124,7 +124,10 @@ export class RunnerScene3D implements RunnerRenderer {
   private readonly dashStreaks: THREE.Group;
   private readonly hitFlashMat: THREE.MeshBasicMaterial;
   private readonly obstaclePool = new Map<string, { group: THREE.Group; kind: ObstacleKind }>();
-  private readonly hazardPool = new Map<string, { group: THREE.Group; kind: HazardKind }>();
+  private readonly hazardPool = new Map<
+    string,
+    { group: THREE.Group; kind: HazardKind; disguised?: boolean }
+  >();
   private readonly obstacleLayer = new THREE.Group();
   private readonly hazardLayer = new THREE.Group();
 
@@ -656,16 +659,19 @@ export class RunnerScene3D implements RunnerRenderer {
       const count = state.ghostHazards.length;
       state.ghostHazards.forEach((haz, index) => {
         seen.add(haz.id);
+        const remMs = Math.max(-280, haz.telegraphRemainingMs - elapsedSinceSnapMs);
+        const disguised = haz.hazard === 'fake_coin' && remMs > 380;
         let entry = this.hazardPool.get(haz.id);
-        if (!entry || entry.kind !== haz.hazard) {
+        if (!entry || entry.kind !== haz.hazard || Boolean(entry.disguised) !== disguised) {
           if (entry) this.hazardLayer.remove(entry.group);
-          const group = cloneHazardGltf(haz.hazard) ?? this.hazardFactory.buildHazard(haz.hazard);
-          entry = { group, kind: haz.hazard };
+          const group = disguised
+            ? (cloneObstacleGltf('coin_line') ?? this.hazardFactory.buildObstacle('coin_line'))
+            : (cloneHazardGltf(haz.hazard) ?? this.hazardFactory.buildHazard(haz.hazard));
+          entry = { group, kind: haz.hazard, disguised };
           this.hazardPool.set(haz.id, entry);
           this.hazardLayer.add(group);
         }
 
-        const remMs = Math.max(-280, haz.telegraphRemainingMs - elapsedSinceSnapMs);
         const z = Math.max(TRACK_MIN_Z + 4, -(remMs / 1000) * 11.5 - (haz.isCombo ? 1.4 : 0));
         const laneSpread = count === 1 ? 0 : (index - (count - 1) / 2) * 1.45;
         entry.group.visible = true;
@@ -796,6 +802,10 @@ export class RunnerScene3D implements RunnerRenderer {
     this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, targetCamY, 0.14) + runBob + shakeY;
     this.camera.position.z = 7.1;
     this.camera.lookAt(0, act === 'jump' ? 2.15 : 1.55, -13);
+    if (state?.dizzyUntilPerf && nowPerf < state.dizzyUntilPerf) {
+      const fade = Math.min(1, (state.dizzyUntilPerf - nowPerf) / 500);
+      this.camera.rotation.z = Math.sin(this.animTimeSec * 9.5) * 0.085 * fade;
+    }
 
     this.renderer.render(this.scene, this.camera);
   }

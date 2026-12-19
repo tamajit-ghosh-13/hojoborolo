@@ -1,5 +1,6 @@
 import {
   BEAT_MS,
+  DIZZY_DURATION_MS,
   TEAM_ORDER,
   type ActionType,
   type ObstacleKind,
@@ -8,6 +9,7 @@ import {
 } from '@lane-wars/shared';
 import {
   getSafeActionForGhostHazard,
+  isImpossibleFork,
   isLethalGhostHazard,
   partitionDueHazards,
   settleHazardScore,
@@ -152,7 +154,14 @@ export function resolveBeat(state: RoomState): BeatResolutionResult {
     const { due, keep } = partitionDueHazards(remainingHazards, team, state.elapsedMs);
     remainingHazards = keep;
 
-    const hazardStats = due.map((h) => ({ hazard: h, hits: 0, slows: 0 }));
+    const hazardStats = due.map((h) => ({
+      hazard: h,
+      hits: 0,
+      slows: 0,
+      kills: [] as string[],
+      bountyHits: 0,
+      isFork: isImpossibleFork(obstacle, h.hazard),
+    }));
 
     for (const player of nextPlayers.values()) {
       if (player.team !== team) continue;
@@ -166,6 +175,7 @@ export function resolveBeat(state: RoomState): BeatResolutionResult {
       const actedThisBeat = player.currentActionBeat === state.beat && player.currentAction !== null;
       const action: ActionType = actedThisBeat ? player.currentAction! : 'hold';
       const dashAvailable = player.dashCharges > 0;
+      const wasBounty = player.hearts === 1;
 
       if (action === 'dash' && dashAvailable) {
         player.dashCharges -= 1;
@@ -175,18 +185,33 @@ export function resolveBeat(state: RoomState): BeatResolutionResult {
       const roadSafe = isActionSafeForObstacle(action, obstacle, dashAvailable);
       let damage = roadSafe ? 0 : 1;
       let slowed = false;
+      const damagingEntries: typeof hazardStats = [];
 
       // Evaluate every live Ghost hazard in this lane against this individual player.
       for (const entry of hazardStats) {
-        const hazSafeAction = getSafeActionForGhostHazard(entry.hazard.hazard);
+        const kind = entry.hazard.hazard;
+        const hazSafeAction = getSafeActionForGhostHazard(kind);
         const countered = action === hazSafeAction || (action === 'dash' && dashAvailable);
         if (countered) continue;
 
-        if (isLethalGhostHazard(entry.hazard.hazard)) {
+        const baitedFakeCoin = kind === 'fake_coin' && action === 'collect';
+        const dealsHeart = isLethalGhostHazard(kind) || baitedFakeCoin || entry.isFork;
+
+        if (kind === 'pothole' && player.dashCharges > 0) {
+          player.dashCharges = Math.max(0, player.dashCharges - 1);
+        }
+        if (kind === 'jhumka') {
+          player.dizzyUntilMs = state.elapsedMs + DIZZY_DURATION_MS;
+        }
+
+        if (dealsHeart) {
           entry.hits += 1;
+          if (wasBounty) entry.bountyHits += 1;
+          damagingEntries.push(entry);
           if (damage === 0) damage = 1; // Cap at 1 heart loss per player per beat.
         } else {
           entry.slows += 1;
+          if (wasBounty) entry.bountyHits += 1;
           slowed = true;
         }
       }
@@ -197,6 +222,9 @@ export function resolveBeat(state: RoomState): BeatResolutionResult {
           player.alive = false;
           player.diedAtBeat = state.beat;
           player.animState = 'dead';
+          for (const entry of damagingEntries) {
+            entry.kills.push(player.displayName);
+          }
           events.push({
             t: 'death',
             beat: state.beat,
@@ -246,7 +274,17 @@ export function resolveBeat(state: RoomState): BeatResolutionResult {
     }
 
     for (const entry of hazardStats) {
-      settleHazardScore(entry.hazard, entry.hits, entry.slows, nextPlayers, nextTeams);
+      settleHazardScore(
+        entry.hazard,
+        entry.hits,
+        entry.slows,
+        entry.kills,
+        entry.bountyHits,
+        entry.isFork,
+        state.elapsedMs,
+        nextPlayers,
+        nextTeams,
+      );
     }
   }
 

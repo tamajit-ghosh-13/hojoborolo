@@ -45,6 +45,10 @@ export const HauntMessageSchema = z.object({
   hazard: BaseHazardKindSchema,
 });
 
+export const OrbMessageSchema = z.object({
+  t: z.literal('orb'),
+});
+
 export const PingMessageSchema = z.object({
   t: z.literal('ping'),
   ts: z.number().finite(),
@@ -54,6 +58,7 @@ export const ClientPlayMessageSchema = z.discriminatedUnion('t', [
   JoinMessageSchema,
   ActionMessageSchema,
   HauntMessageSchema,
+  OrbMessageSchema,
   PingMessageSchema,
 ]);
 
@@ -158,6 +163,7 @@ export const SnapshotMessageSchema = z.object({
     green: z.number().int().min(0),
   }),
   myAction: ActionTypeSchema.nullable(),
+  dizzyRemainingMs: z.number().min(0).optional(),
   upcomingObstacles: z.array(UpcomingObstacleSchema),
   ghostHazards: z.array(IncomingGhostHazardSchema),
 });
@@ -273,6 +279,18 @@ export const GhostStateMessageSchema = z.object({
   revivalCost: z.number().min(1),
   canRevive: z.boolean(),
   comboHint: TeamIdSchema.nullable(),
+  lastOutcome: z
+    .object({
+      id: z.string(),
+      lane: TeamIdSchema,
+      hazard: HazardKindSchema,
+      hits: z.number().int().min(0),
+      slows: z.number().int().min(0),
+      kills: z.array(z.string()),
+      points: z.number(),
+      isFork: z.boolean(),
+    })
+    .optional(),
 });
 
 export type GhostStateMessage = z.infer<typeof GhostStateMessageSchema>;

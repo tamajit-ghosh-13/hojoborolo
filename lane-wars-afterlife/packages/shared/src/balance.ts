@@ -92,6 +92,14 @@ export const GHOST_MULTIPLIER = 1.5;
 /** Pooled Legion Haunt Points required to revive 1 fallen teammate with 1 heart. */
 export const REVIVAL_COST = 450;
 
+/** Spook Energy gained and cooldown shaved (ms) when a Ghost taps a floating Soul Orb. */
+export const ORB_SPOOK_GAIN = 6;
+export const ORB_COOLDOWN_SHAVE_MS = 500;
+export const ORB_COOLDOWN_MS = 3500;
+
+/** Duration (ms) of the Carnival Spin / dizzy camera effect from Jhumka traps. */
+export const DIZZY_DURATION_MS = 1800;
+
 /** Maximum haunt messages per second accepted per Ghost socket. */
 export const MAX_HAUNTS_PER_S = 3;
 

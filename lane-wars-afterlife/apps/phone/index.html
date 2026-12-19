@@ -104,8 +104,13 @@
           <div class="energy-track">
             <div id="ghost-energy-fill" class="energy-fill"></div>
           </div>
-          <div id="ghost-revive-row" class="revive-row hidden">
-            <span id="ghost-revive-label">Legion Revival: 0 / 450</span>
+          <div id="ghost-revive-row" class="revive-row">
+            <div class="revive-meta">
+              <span id="ghost-revive-label">⚡ Revival (Top Ghost): 0 / 450</span>
+            </div>
+            <div class="revive-track">
+              <div id="ghost-revive-fill" class="revive-fill"></div>
+            </div>
           </div>
         </div>
 
@@ -113,10 +118,15 @@
           <canvas id="ghost-canvas"></canvas>
           <div id="ghost-labels" class="ghost-labels"></div>
           <div id="ghost-watch-pill" class="ghost-watch-pill">SPECTATING ● RED</div>
+          <div id="ghost-outcome-banner" class="ghost-outcome-banner hidden"></div>
+          <button id="ghost-soul-orb" type="button" class="ghost-soul-orb hidden" aria-label="Tap Soul Orb for Spook Energy">
+            ✨ +6
+          </button>
           <div id="ghost-combo-hint" class="ghost-combo-overlay hidden">COMBO BUILDING!</div>
         </div>
 
         <div class="controls-dock ghost-dock">
+          <button id="btn-join-rush" type="button" class="btn-join-rush hidden">⚡ JOIN RUSH!</button>
           <div class="lane-selector" id="ghost-lanes">
             <button type="button" class="lane-btn" data-lane="red">● RED</button>
             <button type="button" class="lane-btn" data-lane="blue">■ BLUE</button>
@@ -132,12 +142,12 @@
             </div>
           </div>
           <div class="hazard-grid" id="ghost-hazards">
-            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>12</span></button>
-            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>16</span></button>
-            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>18</span></button>
-            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>20</span></button>
-            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>24</span></button>
-            <button type="button" class="haz-btn" data-hazard="tram">🚋 Tram <span>38</span></button>
+            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>12 • Setup</span></button>
+            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>16 • -1 Dash</span></button>
+            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>18 • Bait</span></button>
+            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>20 • Slide</span></button>
+            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>24 • Dizzy</span></button>
+            <button type="button" class="haz-btn" data-hazard="tram">🚋 Tram <span>38 • Lethal</span></button>
           </div>
         </div>
       </section>

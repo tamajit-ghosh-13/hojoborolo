@@ -21,7 +21,7 @@ import {
 } from '@lane-wars/shared';
 import { WebSocket, WebSocketServer } from 'ws';
 import { recordPlayerAction } from '../engine/beat.js';
-import { isPlayerGhost, placeGhostHazard } from '../engine/ghosts.js';
+import { harvestSoulOrb, isPlayerGhost, placeGhostHazard } from '../engine/ghosts.js';
 import {
   addPlayerToRoom,
   computeTeamSummaries,
@@ -589,6 +589,18 @@ export async function startGameServer(options: GameServerOptions = {}): Promise<
               broadcastAllPhonesSnapshot();
             }
             broadcastProjector();
+          }
+          return;
+        }
+
+        case 'orb': {
+          const playerId = meta.playerId;
+          if (!playerId) return;
+          const orbRes = harvestSoulOrb(room, playerId);
+          if (orbRes.ok) {
+            room = orbRes.state;
+            const ghost = serializeGhostState(room, playerId);
+            if (ghost) sendJson(ws, ghost);
           }
           return;
         }

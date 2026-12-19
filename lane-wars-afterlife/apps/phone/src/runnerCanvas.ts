@@ -18,6 +18,7 @@ export interface RunnerCanvasState {
   optimisticAction: ActionType;
   actionUntilPerf: number;
   hitFlashUntilPerf: number;
+  dizzyUntilPerf?: number;
 }
 
 /**

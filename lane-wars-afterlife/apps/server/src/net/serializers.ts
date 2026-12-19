@@ -199,6 +199,9 @@ export function serializePhone(
   if (!player) return null;
 
   const cache = shared ?? buildPhoneTickCache(state);
+  const dizzyRemainingMs =
+    player.dizzyUntilMs > state.elapsedMs ? Math.round(player.dizzyUntilMs - state.elapsedMs) : 0;
+
   return {
     t: 'snapshot',
     phase: state.phase,
@@ -219,6 +222,7 @@ export function serializePhone(
     aliveCount: cache.aliveCount,
     teamAliveCounts: cache.teamAliveCounts,
     myAction: player.currentActionBeat === state.beat ? player.currentAction : null,
+    ...(dizzyRemainingMs > 0 ? { dizzyRemainingMs } : {}),
     upcomingObstacles: cache.laneObstacles[player.team],
     ghostHazards: cache.laneHazards[player.team],
   };
@@ -279,6 +283,20 @@ export function serializeGhostState(
     revivalCost: REVIVAL_COST,
     canRevive: !legion.revivedOnce,
     comboHint,
+    ...(player.lastHauntOutcome && player.lastHauntOutcome.expiresAtMs > state.elapsedMs
+      ? {
+          lastOutcome: {
+            id: player.lastHauntOutcome.id,
+            lane: player.lastHauntOutcome.lane,
+            hazard: player.lastHauntOutcome.hazard,
+            hits: player.lastHauntOutcome.hits,
+            slows: player.lastHauntOutcome.slows,
+            kills: player.lastHauntOutcome.kills,
+            points: player.lastHauntOutcome.points,
+            isFork: player.lastHauntOutcome.isFork,
+          },
+        }
+      : {}),
   };
 }
 

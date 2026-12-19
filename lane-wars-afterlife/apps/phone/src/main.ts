@@ -97,6 +97,10 @@ const ghostEnergyLabel = el<HTMLElement>('ghost-energy-label');
 const ghostEnergyFill = el<HTMLElement>('ghost-energy-fill');
 const ghostReviveRow = el<HTMLElement>('ghost-revive-row');
 const ghostReviveLabel = el<HTMLElement>('ghost-revive-label');
+const ghostReviveFill = el<HTMLElement>('ghost-revive-fill');
+const ghostOutcomeBanner = el<HTMLElement>('ghost-outcome-banner');
+const ghostSoulOrb = el<HTMLButtonElement>('ghost-soul-orb');
+const btnJoinRush = el<HTMLButtonElement>('btn-join-rush');
 const ghostComboHint = el<HTMLElement>('ghost-combo-hint');
 const ghostWatchPill = el<HTMLElement>('ghost-watch-pill');
 const ghostCanvasEl = el<HTMLCanvasElement>('ghost-canvas');
@@ -128,6 +132,12 @@ function createRunnerRenderer(canvas: HTMLCanvasElement): RunnerRenderer {
 
 const runnerCanvas = createRunnerRenderer(runnerCanvasEl);
 let ghostSpectator: GhostSpectatorRenderer | null = null;
+let lastOutcomeId = '';
+let outcomeBannerTimer: number | null = null;
+let nextOrbSpawnPerf = 0;
+let orbHideAtPerf = 0;
+let joinRushLane: TeamId | null = null;
+let joinRushHazard: BaseHazardKind | null = null;
 
 function ensureGhostSpectator(): GhostSpectatorRenderer {
   if (ghostSpectator) return ghostSpectator;
@@ -257,9 +267,61 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
   ghostEnergyLabel.textContent = `${ghost.energy} / ${ghost.maxEnergy}`;
   ghostEnergyFill.style.width = `${Math.min(100, Math.round((ghost.energy / ghost.maxEnergy) * 100))}%`;
 
-  ghostReviveRow.classList.toggle('hidden', !ghost.canRevive);
+  ghostReviveRow.classList.remove('hidden');
   if (ghost.canRevive) {
-    ghostReviveLabel.textContent = `Legion Revival: ${ghost.legionPoints} / ${ghost.revivalCost}`;
+    const revPct = Math.min(100, Math.round((ghost.legionPoints / ghost.revivalCost) * 100));
+    ghostReviveLabel.textContent = `⚡ Revival (Top Ghost): ${ghost.legionPoints} / ${ghost.revivalCost}`;
+    ghostReviveFill.style.width = `${revPct}%`;
+  } else {
+    ghostReviveLabel.textContent = '✓ Comeback Hero Revived!';
+    ghostReviveFill.style.width = '100%';
+  }
+
+  if (ghost.lastOutcome && ghost.lastOutcome.id !== lastOutcomeId) {
+    lastOutcomeId = ghost.lastOutcome.id;
+    const out = ghost.lastOutcome;
+    const hasKill = out.kills.length > 0;
+    let text = '';
+    if (hasKill) {
+      text = `💀 ELIMINATED ${out.kills.join(', ')}! +${out.points}`;
+    } else if (out.hits > 0) {
+      text = `${out.isFork ? '⚡ FORK ' : '🎯 '}HIT ${out.hits}! +${out.points}`;
+    } else if (out.slows > 0) {
+      text = `😵 SLOWED ${out.slows}! +${out.points}`;
+    } else {
+      text = `💨 MISSED (-5 pts)`;
+    }
+    ghostOutcomeBanner.textContent = text;
+    ghostOutcomeBanner.classList.toggle('is-kill', hasKill);
+    ghostOutcomeBanner.classList.remove('hidden');
+    if (outcomeBannerTimer !== null) window.clearTimeout(outcomeBannerTimer);
+    outcomeBannerTimer = window.setTimeout(() => {
+      ghostOutcomeBanner.classList.add('hidden');
+    }, 2400);
+
+    if (hasKill || out.hits > 0) {
+      vibrate(hasKill ? [45, 30, 65] : [30, 20, 35]);
+      ensureGhostSpectator().triggerHitShockwave(hasKill);
+    }
+  }
+
+  // Periodic Soul Orb spawner in Ghost Spectator sky
+  const nowPerf = performance.now();
+  if (!snap.paused && !ghost.paused) {
+    if (nextOrbSpawnPerf === 0) {
+      nextOrbSpawnPerf = nowPerf + 2600;
+    } else if (orbHideAtPerf > 0 && nowPerf >= orbHideAtPerf) {
+      ghostSoulOrb.classList.add('hidden');
+      orbHideAtPerf = 0;
+      nextOrbSpawnPerf = nowPerf + 4200;
+    } else if (orbHideAtPerf === 0 && nowPerf >= nextOrbSpawnPerf) {
+      ghostSoulOrb.style.left = `${22 + Math.round(Math.random() * 58)}%`;
+      ghostSoulOrb.style.top = `${16 + Math.round(Math.random() * 26)}%`;
+      ghostSoulOrb.classList.remove('hidden');
+      orbHideAtPerf = nowPerf + 3400;
+    }
+  } else {
+    ghostSoulOrb.classList.add('hidden');
   }
 
   ghostComboHint.classList.toggle('hidden', !ghost.comboHint);
@@ -315,6 +377,14 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
   }
 
   const anyLiving = ghost.livingLanes.red || ghost.livingLanes.blue || ghost.livingLanes.green;
+  const HAZARD_TAG: Record<BaseHazardKind, string> = {
+    banana: 'Setup',
+    pothole: '-1 Dash',
+    fake_coin: 'Bait',
+    dhaka: 'Slide',
+    jhumka: 'Dizzy',
+    tram: 'Lethal',
+  };
   for (const btn of hazardButtons) {
     const haz = btn.dataset.hazard as BaseHazardKind;
     const cost = HAUNT_COSTS[haz];
@@ -322,8 +392,34 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
     btn.disabled = !anyLiving || snap.paused || ghost.energy < cost || cdMs > 0;
     const costSpan = btn.querySelector('span');
     if (costSpan) {
-      costSpan.textContent = cdMs > 0 ? `${Math.max(0.1, cdMs / 1000).toFixed(1)}s` : String(cost);
+      costSpan.textContent =
+        cdMs > 0 ? `${Math.max(0.1, cdMs / 1000).toFixed(1)}s` : `${cost} • ${HAZARD_TAG[haz]}`;
     }
+  }
+
+  // One-tap "JOIN RUSH!" quick-combo button when any living lane is at 2..4 / 5
+  joinRushLane = null;
+  joinRushHazard = null;
+  let bestRushCount = 1;
+  for (const lane of ['red', 'blue', 'green'] as const) {
+    const c = ghost.laneCombo[lane];
+    if (ghost.livingLanes[lane] && c.count > bestRushCount && c.count < c.target) {
+      bestRushCount = c.count;
+      joinRushLane = lane;
+    }
+  }
+  if (joinRushLane && !snap.paused) {
+    const affordable = (['banana', 'pothole', 'fake_coin', 'dhaka', 'jhumka', 'tram'] as const).find(
+      (h) => ghost.energy >= HAUNT_COSTS[h] && ghost.cooldowns[h] <= 0,
+    );
+    joinRushHazard = affordable ?? null;
+  }
+  if (joinRushLane && joinRushHazard) {
+    const c = ghost.laneCombo[joinRushLane];
+    btnJoinRush.textContent = `⚡ JOIN RUSH ON ${TEAM_META[joinRushLane].label.toUpperCase()} (${c.count}/${c.target})!`;
+    btnJoinRush.classList.remove('hidden');
+  } else {
+    btnJoinRush.classList.add('hidden');
   }
 }
 
@@ -377,6 +473,7 @@ function renderSnapshot(snap: SnapshotMessage): void {
     optimisticAction: pressedAction ?? snap.myAction ?? 'hold',
     actionUntilPerf: performance.now() + 650,
     hitFlashUntilPerf: 0,
+    dizzyUntilPerf: snap.dizzyRemainingMs ? performance.now() + snap.dizzyRemainingMs : 0,
   });
 
   const chosen = snap.myAction ?? pressedAction;
@@ -565,6 +662,25 @@ for (const btn of hazardButtons) {
     socket.send({ t: 'haunt', lane: selectedHauntLane, hazard: btn.dataset.hazard as BaseHazardKind });
   });
 }
+
+btnJoinRush.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  if (!latestGhost || !latestSnap || latestSnap.paused || !joinRushLane || !joinRushHazard) return;
+  selectedHauntLane = joinRushLane;
+  vibrate(25);
+  socket.send({ t: 'haunt', lane: joinRushLane, hazard: joinRushHazard });
+  if (latestSnap && latestGhost) renderGhostView(latestSnap, latestGhost);
+});
+
+ghostSoulOrb.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  ghostSoulOrb.classList.add('hidden');
+  orbHideAtPerf = 0;
+  nextOrbSpawnPerf = performance.now() + 4200;
+  vibrate(20);
+  socket.send({ t: 'orb' });
+  showToast('✨ +6 Spook Energy!');
+});
 
 btnNewMatch.addEventListener('click', () => {
   saveStoredSession(null);

@@ -1,6 +1,17 @@
-import { COMBO_BONUS_POINTS, GHOST_MULTIPLIER, HAUNT_TELEGRAPH_MS, REVIVAL_COST } from '@lane-wars/shared';
+import {
+  COMBO_BONUS_POINTS,
+  GHOST_MULTIPLIER,
+  HAUNT_TELEGRAPH_MS,
+  ORB_SPOOK_GAIN,
+  REVIVAL_COST,
+} from '@lane-wars/shared';
 import { describe, expect, it } from 'vitest';
-import { placeGhostHazard, tryTriggerLegionRevivals } from './ghosts.js';
+import {
+  harvestSoulOrb,
+  isImpossibleFork,
+  placeGhostHazard,
+  tryTriggerLegionRevivals,
+} from './ghosts.js';
 import { addPlayerToRoom, createRoomState, startMatch } from './phases.js';
 
 describe('ghosts', () => {
@@ -85,5 +96,51 @@ describe('ghosts', () => {
     expect(room.players.get('a')!.hearts).toBe(1);
     expect(room.players.get('b')!.alive).toBe(false);
     expect(room.teams.red.revivedOnce).toBe(true);
+  });
+
+  it('revives the top-haunting Ghost when hauntPoints differ and supports Soul Orb harvest + Impossible Forks', () => {
+    let room = createRoomState(101, 'FORK');
+    room = addPlayerToRoom(room, {
+      id: 'a',
+      displayName: 'PassiveGhost',
+      token: 't1',
+      isBot: false,
+      nowMs: 0,
+      preferredTeam: 'red',
+    }).state;
+    room = addPlayerToRoom(room, {
+      id: 'b',
+      displayName: 'TopHaunter',
+      token: 't2',
+      isBot: false,
+      nowMs: 0,
+      preferredTeam: 'red',
+    }).state;
+    room = startMatch(room);
+    room = { ...room, phase: 'act2', elapsedMs: 6000 };
+
+    room.players.get('a')!.alive = false;
+    room.players.get('a')!.diedAtBeat = 2;
+    room.players.get('a')!.hauntPoints = 10;
+    room.players.get('b')!.alive = false;
+    room.players.get('b')!.diedAtBeat = 8;
+    room.players.get('b')!.hauntPoints = 140;
+    room.players.get('b')!.spookEnergy = 30;
+    room.players.get('b')!.hazardCooldownsUntil.tram = 9000;
+
+    const orb1 = harvestSoulOrb(room, 'b');
+    expect(orb1.ok).toBe(true);
+    expect(orb1.state.players.get('b')!.spookEnergy).toBe(30 + ORB_SPOOK_GAIN);
+    expect(orb1.state.players.get('b')!.hazardCooldownsUntil.tram).toBe(8500);
+    // Cooldown blocks immediate second orb tap
+    expect(harvestSoulOrb(orb1.state, 'b').ok).toBe(false);
+
+    room.teams.red.legionHauntPoints = REVIVAL_COST;
+    const rev = tryTriggerLegionRevivals(room.teams, room.players, 12);
+    expect(rev.revivals[0]!.playerId).toBe('b');
+
+    expect(isImpossibleFork('barrier_jump', 'dhaka')).toBe(true);
+    expect(isImpossibleFork('overhead_slide', 'pothole')).toBe(true);
+    expect(isImpossibleFork('barrier_jump', 'pothole')).toBe(false);
   });
 });

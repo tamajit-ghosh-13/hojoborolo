@@ -12,6 +12,7 @@ import {
   type ActionType,
   type AwardEntry,
   type BaseHazardKind,
+  type HauntOutcomeSummary,
   type LastSurvivorSummary,
   type LeaderboardEntry,
   type PhaseKind,
@@ -50,6 +51,9 @@ export interface PlayerState {
   coinsCollected: number;
   dashesUsed: number;
   lastScoreDelta: number;
+  dizzyUntilMs: number;
+  lastOrbAtMs: number;
+  lastHauntOutcome?: HauntOutcomeSummary & { expiresAtMs: number };
   connected: boolean;
   lastSeenAt: number;
   isBot: boolean;
@@ -253,6 +257,8 @@ export function addPlayerToRoom(
     coinsCollected: 0,
     dashesUsed: 0,
     lastScoreDelta: 0,
+    dizzyUntilMs: 0,
+    lastOrbAtMs: -10_000,
     connected: true,
     lastSeenAt: input.nowMs,
     isBot: input.isBot,
@@ -529,6 +535,9 @@ export function resetRoomForNewMatch(state: RoomState, newSeed: number): RoomSta
       coinsCollected: 0,
       dashesUsed: 0,
       lastScoreDelta: 0,
+      dizzyUntilMs: 0,
+      lastOrbAtMs: -10_000,
+      lastHauntOutcome: undefined,
     });
   }
 
