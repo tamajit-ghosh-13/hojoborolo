@@ -695,7 +695,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
       entry.shadow.visible = true;
       entry.shadow.position.set(x, 0.04, z);
       const act = runnerStateToAction(stateIdx);
-      if (entry.gltf) animateGltfRunner(entry.gltf, act, this.animTimeSec + i * 0.4, paused);
+      if (entry.gltf) animateGltfRunner(entry.gltf, act, dtSec, paused);
       else if (entry.rig) animateRunnerRig(entry.rig, act, this.animTimeSec + i * 0.4, paused);
       entry.nameEl.textContent = name;
       entry.heartsEl.textContent = '♥'.repeat(Math.min(3, Math.max(0, hearts)));

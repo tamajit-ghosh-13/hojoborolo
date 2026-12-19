@@ -256,126 +256,164 @@ def build_action(arm_obj, name, frame_count, pose_fn, sample_step=2):
     return action
 
 
-# Recall world-space Euler sign convention (character faces -Y, +X right, +Z up):
-#   Downward limb (-Z):  rx > 0 swings BACK (+Y); rx < 0 swings FORWARD (-Y)!
-#   Upward spine (+Z):   rx > 0 leans BACK (+Y);  rx < 0 leans FORWARD (-Y)!
-#   (Check: right-hand rule around +X: +Z -> -Y is +rx! Wait:
-#     (1,0,0) x (0,0,1) = (0,-1,0) => +rx rotates +Z TOWARD -Y (FORWARD)!
-#     (1,0,0) x (0,0,-1) = (0,+1,0) => +rx rotates -Z TOWARD +Y (BACKWARD)!)
+def smoothstep(edge0, edge1, x):
+    t = max(0.0, min(1.0, (x - edge0) / (edge1 - edge0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def ground_lowest_foot(arm, min_z=0.0, air_lift=0.0):
+    """Shifts Hips vertically so the lowest boot sole touches min_z + air_lift exactly."""
+    bpy.context.view_layer.update()
+    fl = arm.pose.bones.get("Foot_L")
+    fr = arm.pose.bones.get("Foot_R")
+    if not fl or not fr:
+        return
+    # Foot bone tail sits at the sole (z = 0.04 in rest pose -> subtract 0.04 for sole bottom)
+    lowest = min(fl.tail.z, fr.tail.z) - 0.04
+    delta_z = (min_z + air_lift) - lowest
+    hip_bone = arm.data.bones["Hips"]
+    rest_rot = hip_bone.matrix_local.to_3x3()
+    hp = arm.pose.bones["Hips"]
+    hp.location += rest_rot.inverted() @ Vector((0.0, 0.0, delta_z))
+
+
+# World-space Euler sign convention (character faces -Y, +X right, +Z up):
+#   Downward limb (-Z):  rx > 0 swings BACK (+Y); rx < 0 swings FORWARD (-Y)
+#   Upward spine (+Z):   rx > 0 leans FORWARD (-Y); rx < 0 leans BACK (+Y)
 
 def pose_run(arm, t):
+    """Smooth C2-continuous athletic run cycle with true stance grounding & rear-camera clarity."""
     phase = t * 2.0 * math.pi
     s = math.sin(phase)
     c = math.cos(phase)
-    # Double-frequency vertical bounce (2 peaks per full stride cycle!)
-    bounce = -abs(c) * 0.08 + 0.065
-    # Hip twist & subtle lateral drop
-    set_pose_world_euler(arm, "Hips", rx_deg=8, ry_deg=s * 4.5, rz_deg=s * 9.0, loc=(0, 0, bounce))
-    set_pose_world_euler(arm, "Spine", rx_deg=11 + abs(s) * 3, ry_deg=-s * 3.5, rz_deg=-s * 11.0)
-    set_pose_world_euler(arm, "Neck", rx_deg=-6)
-    set_pose_world_euler(arm, "Head", rx_deg=-8, ry_deg=s * 2.0, rz_deg=s * 3.0)
 
-    # Flowing cape / scarf lags behind bounce with dynamic ripple!
-    lag = math.sin(phase - 0.85)
-    set_pose_world_euler(arm, "Cape", rx_deg=24 + abs(lag) * 14, rz_deg=-s * 8.0)
+    # Flight lift peaks smoothly right between contacts (2x per stride, zero hard snaps!)
+    flight = (c * c) * 0.085
 
-    # Leg stride L / R (negative rx swings thigh FORWARD toward -Y; positive shin bends heel BACK!)
+    # Natural hip yaw + subtle lateral pelvic drop + gentle athletic forward lean
+    set_pose_world_euler(arm, "Hips", rx_deg=4.0, ry_deg=s * 3.0, rz_deg=s * 6.5, loc=(0, 0, 0))
+    set_pose_world_euler(arm, "Spine", rx_deg=8.0 + abs(s) * 2.0, ry_deg=-s * 2.5, rz_deg=-s * 8.0)
+    set_pose_world_euler(arm, "Neck", rx_deg=-4.0)
+    set_pose_world_euler(arm, "Head", rx_deg=-6.0, ry_deg=s * 1.5, rz_deg=s * 2.0)
+
+    # Drape cape/scarf fluidly downward so legs & boots remain clearly visible from behind!
+    lag = math.sin(phase - 0.9)
+    set_pose_world_euler(arm, "Cape", rx_deg=11.0 + (0.5 + 0.5 * lag) * 9.0, rz_deg=-s * 7.0)
+
+    # Continuous sinusoidal leg stride (ZERO step discontinuities!)
     for side, sgn in (("L", 1.0), ("R", -1.0)):
-        ps = s * sgn
-        pc = c * sgn
-        thigh_x = -ps * 42.0 - 4.0
-        # Knee bends strongly on recovery (pc > 0) and lightly at contact
-        shin_x = max(6.0, 22.0 + pc * 34.0 + (20.0 if ps < 0 else 0.0))
-        foot_x = -thigh_x * 0.35 - shin_x * 0.32 + (14.0 if ps < -0.2 else 0.0)
+        ps = math.sin(phase + (0.0 if sgn > 0 else math.pi))
+        # Smooth recovery knee bend peaks cleanly right after toe-off, opens for heel strike
+        knee_wave = 0.5 - 0.5 * math.sin(phase + (0.0 if sgn > 0 else math.pi) + 0.95)
+        thigh_x = -ps * 28.0 + 3.0
+        shin_x = 8.0 + knee_wave * 34.0
+        foot_x = -12.0 * math.sin(phase + (0.0 if sgn > 0 else math.pi) - 0.35)
         set_pose_world_euler(arm, f"Thigh_{side}", rx_deg=thigh_x)
         set_pose_world_euler(arm, f"Shin_{side}", rx_deg=shin_x)
         set_pose_world_euler(arm, f"Foot_{side}", rx_deg=foot_x)
 
-    # Arms pump opposite legs with crisp bent elbows!
+    # Relaxed counter-pumping arms with soft natural elbow bend (never tucked into chest!)
     for side, sgn in (("L", -1.0), ("R", 1.0)):
-        ps = s * sgn
-        ua_x = -ps * 38.0 - 2.0
-        # Forearm stays bent upward forward (-rx) and pumps dynamically!
-        fa_x = -56.0 - max(0.0, ps) * 28.0
-        set_pose_world_euler(arm, f"UpperArm_{side}", rx_deg=ua_x, rz_deg=sgn * 6.0)
+        ps = math.sin(phase + (math.pi if sgn < 0 else 0.0))
+        ua_x = -ps * 26.0 + 2.0
+        fa_x = -24.0 - (0.5 + 0.5 * ps) * 18.0
+        set_pose_world_euler(arm, f"UpperArm_{side}", rx_deg=ua_x, rz_deg=sgn * 5.0)
         set_pose_world_euler(arm, f"Forearm_{side}", rx_deg=fa_x)
-        set_pose_world_euler(arm, f"Hand_{side}", rx_deg=-10.0)
+        set_pose_world_euler(arm, f"Hand_{side}", rx_deg=-6.0)
+
+    # Plant stance foot precisely on Z = 0.00m + smooth mid-stride flight lift!
+    ground_lowest_foot(arm, min_z=0.0, air_lift=flight)
 
 
 def pose_jump(arm, t):
-    # Athletic crouch -> vault launch -> tucked airborne apex -> landing reach
-    arc = math.sin(t * math.pi)
-    crouch = max(0.0, 1.0 - t * 4.5) * -0.16 if t < 0.22 else 0.0
-    z = crouch + arc * 1.15
-    set_pose_world_euler(arm, "Hips", rx_deg=12 * arc, rz_deg=6 * arc, loc=(0, 0, z))
-    set_pose_world_euler(arm, "Spine", rx_deg=14 * arc - crouch * 60)
-    set_pose_world_euler(arm, "Head", rx_deg=-14 * arc)
-    set_pose_world_euler(arm, "Cape", rx_deg=18 + arc * 38)
+    """Crisp anticipation crouch -> explosive vault arc -> tucked apex -> cushioned landing."""
+    # Phase weights (all smooth!)
+    crouch = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.14, 0.28, t))
+    air = smoothstep(0.16, 0.42, t) * (1.0 - smoothstep(0.58, 0.88, t))
+    land = smoothstep(0.78, 0.90, t) * (1.0 - smoothstep(0.90, 1.0, t))
+    dip = -0.14 * crouch - 0.10 * land
+    z = dip + math.sin(max(0.0, min(1.0, (t - 0.12) / 0.78)) * math.pi) * 1.18 if 0.12 <= t <= 0.90 else dip
 
-    # Front knee tucked high, rear leg trailing gracefully behind!
-    set_pose_world_euler(arm, "Thigh_L", rx_deg=-68 * arc + 18 * crouch)
-    set_pose_world_euler(arm, "Shin_L", rx_deg=92 * arc + 30 * (-crouch))
-    set_pose_world_euler(arm, "Foot_L", rx_deg=24 * arc)
+    set_pose_world_euler(arm, "Hips", rx_deg=8.0 * air + 10.0 * crouch, rz_deg=4.0 * air, loc=(0, 0, z))
+    set_pose_world_euler(arm, "Spine", rx_deg=12.0 * crouch + 8.0 * air + 10.0 * land)
+    set_pose_world_euler(arm, "Head", rx_deg=-8.0 * air - 8.0 * crouch)
+    set_pose_world_euler(arm, "Cape", rx_deg=10.0 + air * 22.0)
 
-    set_pose_world_euler(arm, "Thigh_R", rx_deg=28 * arc + 18 * crouch)
-    set_pose_world_euler(arm, "Shin_R", rx_deg=64 * arc + 30 * (-crouch))
-    set_pose_world_euler(arm, "Foot_R", rx_deg=28 * arc)
+    # Front knee tucks cleanly while trailing leg sweeps back naturally
+    set_pose_world_euler(arm, "Thigh_L", rx_deg=14.0 * (crouch + land) - 48.0 * air)
+    set_pose_world_euler(arm, "Shin_L", rx_deg=26.0 * (crouch + land) + 64.0 * air)
+    set_pose_world_euler(arm, "Foot_L", rx_deg=18.0 * air)
 
-    # Arms thrust high forward/outward for heroic vault!
-    set_pose_world_euler(arm, "UpperArm_L", rx_deg=-86 * arc + 20 * crouch, ry_deg=14 * arc)
-    set_pose_world_euler(arm, "Forearm_L", rx_deg=-42 * arc)
-    set_pose_world_euler(arm, "UpperArm_R", rx_deg=-62 * arc + 20 * crouch, ry_deg=-18 * arc)
-    set_pose_world_euler(arm, "Forearm_R", rx_deg=-55 * arc)
+    set_pose_world_euler(arm, "Thigh_R", rx_deg=14.0 * (crouch + land) + 22.0 * air)
+    set_pose_world_euler(arm, "Shin_R", rx_deg=26.0 * (crouch + land) + 46.0 * air)
+    set_pose_world_euler(arm, "Foot_R", rx_deg=22.0 * air)
+
+    # Arms swing forward & up cleanly during vault (never flailing straight out!)
+    set_pose_world_euler(arm, "UpperArm_L", rx_deg=18.0 * crouch - 58.0 * air, ry_deg=10.0 * air)
+    set_pose_world_euler(arm, "Forearm_L", rx_deg=-26.0 - 20.0 * air)
+    set_pose_world_euler(arm, "UpperArm_R", rx_deg=18.0 * crouch - 40.0 * air, ry_deg=-12.0 * air)
+    set_pose_world_euler(arm, "Forearm_R", rx_deg=-24.0 - 26.0 * air)
 
 
 def pose_slide(arm, t):
-    # Smooth dip into dynamic low baseball/parkour slide, hold, recover!
-    env = math.sin(t * math.pi) ** 0.55
-    set_pose_world_euler(arm, "Hips", rx_deg=-16 * env, rz_deg=-14 * env, loc=(0, 0, -0.44 * env))
-    set_pose_world_euler(arm, "Spine", rx_deg=-42 * env, rz_deg=10 * env)
-    set_pose_world_euler(arm, "Neck", rx_deg=22 * env)
-    set_pose_world_euler(arm, "Head", rx_deg=26 * env)
-    set_pose_world_euler(arm, "Cape", rx_deg=38 * env)
+    """Low grounded power-slide clearly readable from the behind-the-runner phone camera."""
+    env = smoothstep(0.0, 0.18, t) * (1.0 - smoothstep(0.80, 1.0, t))
+    # Subtle backward lean + athletic twist so torso stays upright enough NOT to fill the rear camera!
+    set_pose_world_euler(arm, "Hips", rx_deg=-8.0 * env, rz_deg=-18.0 * env, loc=(0, 0, -0.22 * env))
+    set_pose_world_euler(arm, "Spine", rx_deg=-18.0 * env, rz_deg=12.0 * env)
+    set_pose_world_euler(arm, "Neck", rx_deg=10.0 * env)
+    set_pose_world_euler(arm, "Head", rx_deg=12.0 * env)
+    set_pose_world_euler(arm, "Cape", rx_deg=20.0 * env)
 
-    # Right leg straight forward sliding; left knee tucked tightly underneath!
-    set_pose_world_euler(arm, "Thigh_R", rx_deg=-74 * env)
-    set_pose_world_euler(arm, "Shin_R", rx_deg=12 * env)
-    set_pose_world_euler(arm, "Foot_R", rx_deg=22 * env)
+    # Right leg glides straight ahead, left knee tucks tightly under!
+    set_pose_world_euler(arm, "Thigh_R", rx_deg=-52.0 * env)
+    set_pose_world_euler(arm, "Shin_R", rx_deg=10.0 * env)
+    set_pose_world_euler(arm, "Foot_R", rx_deg=16.0 * env)
 
-    set_pose_world_euler(arm, "Thigh_L", rx_deg=-24 * env)
-    set_pose_world_euler(arm, "Shin_L", rx_deg=88 * env)
-    set_pose_world_euler(arm, "Foot_L", rx_deg=28 * env)
+    set_pose_world_euler(arm, "Thigh_L", rx_deg=-18.0 * env)
+    set_pose_world_euler(arm, "Shin_L", rx_deg=68.0 * env)
+    set_pose_world_euler(arm, "Foot_L", rx_deg=20.0 * env)
 
-    # Arms braced for low balance
-    set_pose_world_euler(arm, "UpperArm_L", rx_deg=28 * env, ry_deg=18 * env)
-    set_pose_world_euler(arm, "Forearm_L", rx_deg=-46 * env)
-    set_pose_world_euler(arm, "UpperArm_R", rx_deg=-34 * env, ry_deg=-20 * env)
-    set_pose_world_euler(arm, "Forearm_R", rx_deg=-38 * env)
+    # Arms braced smoothly out to the sides
+    set_pose_world_euler(arm, "UpperArm_L", rx_deg=20.0 * env, ry_deg=16.0 * env)
+    set_pose_world_euler(arm, "Forearm_L", rx_deg=-26.0 * env)
+    set_pose_world_euler(arm, "UpperArm_R", rx_deg=-26.0 * env, ry_deg=-18.0 * env)
+    set_pose_world_euler(arm, "Forearm_R", rx_deg=-24.0 * env)
+
+    # Keep boots skimming cleanly above Z = 0.02m (zero boardwalk clipping!)
+    if env > 0.05:
+        ground_lowest_foot(arm, min_z=0.02, air_lift=0.0)
 
 
 def pose_dash(arm, t):
+    """High-speed forward sprint with aerodynamic lean & clean swept-back arms."""
     phase = t * 2.0 * math.pi
     s = math.sin(phase)
     c = math.cos(phase)
-    set_pose_world_euler(arm, "Hips", rx_deg=16, rz_deg=s * 11, loc=(0, 0, -abs(c) * 0.06 + 0.08))
-    set_pose_world_euler(arm, "Spine", rx_deg=26, rz_deg=-s * 12)
-    set_pose_world_euler(arm, "Neck", rx_deg=-12)
-    set_pose_world_euler(arm, "Head", rx_deg=-18)
-    set_pose_world_euler(arm, "Cape", rx_deg=56 + math.sin(phase - 0.6) * 10)
+    flight = (c * c) * 0.11
+
+    set_pose_world_euler(arm, "Hips", rx_deg=10.0, ry_deg=s * 3.5, rz_deg=s * 8.0, loc=(0, 0, 0))
+    set_pose_world_euler(arm, "Spine", rx_deg=18.0, rz_deg=-s * 9.0)
+    set_pose_world_euler(arm, "Neck", rx_deg=-8.0)
+    set_pose_world_euler(arm, "Head", rx_deg=-12.0)
+    set_pose_world_euler(arm, "Cape", rx_deg=28.0 + (0.5 + 0.5 * math.sin(phase - 0.6)) * 10.0)
 
     for side, sgn in (("L", 1.0), ("R", -1.0)):
-        ps, pc = s * sgn, c * sgn
-        thigh_x = -ps * 50.0 - 8.0
-        shin_x = max(8.0, 28.0 + pc * 38.0)
+        ps = math.sin(phase + (0.0 if sgn > 0 else math.pi))
+        knee_wave = 0.5 - 0.5 * math.sin(phase + (0.0 if sgn > 0 else math.pi) + 0.9)
+        thigh_x = -ps * 36.0 - 4.0
+        shin_x = 10.0 + knee_wave * 40.0
+        foot_x = -14.0 * ps
         set_pose_world_euler(arm, f"Thigh_{side}", rx_deg=thigh_x)
         set_pose_world_euler(arm, f"Shin_{side}", rx_deg=shin_x)
-        set_pose_world_euler(arm, f"Foot_{side}", rx_deg=-thigh_x * 0.3)
+        set_pose_world_euler(arm, f"Foot_{side}", rx_deg=foot_x)
 
-    # Ninja sprint arms swept dynamically backward!
-    set_pose_world_euler(arm, "UpperArm_L", rx_deg=58 + s * 6, ry_deg=10)
-    set_pose_world_euler(arm, "Forearm_L", rx_deg=-22)
-    set_pose_world_euler(arm, "UpperArm_R", rx_deg=58 - s * 6, ry_deg=-10)
-    set_pose_world_euler(arm, "Forearm_R", rx_deg=-22)
+    set_pose_world_euler(arm, "UpperArm_L", rx_deg=42.0 + s * 6.0, ry_deg=8.0)
+    set_pose_world_euler(arm, "Forearm_L", rx_deg=-16.0)
+    set_pose_world_euler(arm, "UpperArm_R", rx_deg=42.0 - s * 6.0, ry_deg=-8.0)
+    set_pose_world_euler(arm, "Forearm_R", rx_deg=-16.0)
+
+    ground_lowest_foot(arm, min_z=0.0, air_lift=flight)
 
 
 def pose_idle(arm, t):
@@ -429,12 +467,12 @@ def main():
         arm = create_character_armature(team, x_off, col)
         bind_character_meshes(team, col, root_obj, arm)
 
-        # Build all 5 athletic biomechanical actions
-        build_action(arm, "Run", 16, pose_run, sample_step=2)
-        build_action(arm, "Jump", 18, pose_jump, sample_step=2)
-        build_action(arm, "Slide", 18, pose_slide, sample_step=2)
-        build_action(arm, "Dash", 12, pose_dash, sample_step=2)
-        build_action(arm, "Idle", 24, pose_idle, sample_step=4)
+        # Build all 5 athletic biomechanical actions (every frame sampled for silky C2 motion!)
+        build_action(arm, "Run", 24, pose_run, sample_step=1)
+        build_action(arm, "Jump", 18, pose_jump, sample_step=1)
+        build_action(arm, "Slide", 18, pose_slide, sample_step=1)
+        build_action(arm, "Dash", 16, pose_dash, sample_step=1)
+        build_action(arm, "Idle", 24, pose_idle, sample_step=2)
 
         out_glb = os.path.join(EXPORT_DIR, glb_name)
         export_rigged_glb(arm, col, out_glb)
@@ -460,7 +498,7 @@ def main():
             fn(arm, t)
         bpy.context.view_layer.update()
 
-    # 3/4 dynamic side-front angle shows bent knees, elbow pumps, and billowing cape clearly!
+    # 3/4 dynamic side-front angle shows bent knees, elbow pumps, and stance grounding clearly!
     aim((5.6, -7.8, 2.15), (0.0, 0.0, 1.15))
     apply_preview_pose(pose_run, 0.25)
     scene.render.filepath = os.path.join(RENDER_DIR, "rig_run_stride.png")
@@ -472,6 +510,16 @@ def main():
 
     apply_preview_pose(pose_slide, 0.5)
     scene.render.filepath = os.path.join(RENDER_DIR, "rig_slide.png")
+    bpy.ops.render.render(write_still=True)
+
+    # Rear chase phone-camera view (matches apps/phone RunnerScene3D camera angle!)
+    aim((0.0, 7.1, 4.05), (0.0, -3.0, 1.25))
+    apply_preview_pose(pose_run, 0.25)
+    scene.render.filepath = os.path.join(RENDER_DIR, "rig_phone_run.png")
+    bpy.ops.render.render(write_still=True)
+
+    apply_preview_pose(pose_slide, 0.5)
+    scene.render.filepath = os.path.join(RENDER_DIR, "rig_phone_slide.png")
     bpy.ops.render.render(write_still=True)
 
     # Set active preview on Run track so pressing Spacebar in Blender plays the sprint!

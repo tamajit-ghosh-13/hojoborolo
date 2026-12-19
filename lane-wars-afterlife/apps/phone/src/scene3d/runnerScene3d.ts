@@ -747,10 +747,10 @@ export class RunnerScene3D implements RunnerRenderer {
       rotor.rotation.z = this.animTimeSec * 0.14;
     }
 
-    // Runner animation & grounded shadow scaling (Blender rigged GLB preferred, procedural fallback)
+    // Runner animation & grounded shadow scaling (real wall dtSec so Dash never hyper-accelerates!)
     let lift = 0;
     if (this.runnerGltf) {
-      animateGltfRunner(this.runnerGltf, act, this.animTimeSec, paused);
+      animateGltfRunner(this.runnerGltf, act, dtSec, paused);
       lift = Math.max(0, Number(this.runnerGltf.userData.animLift ?? 0));
     } else if (this.runnerRig) {
       animateRunnerRig(this.runnerRig, act, this.animTimeSec, paused);

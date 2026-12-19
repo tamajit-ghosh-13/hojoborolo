@@ -57,7 +57,6 @@ interface RunnerAnimController {
   mixer: THREE.AnimationMixer;
   actions: Record<string, THREE.AnimationAction>;
   activeClip: string | null;
-  lastTimeSec: number;
 }
 
 function modelBaseUrl(): string {
@@ -76,7 +75,7 @@ export function startPreloadGltfAssets(onAnyLoaded?: () => void): void {
 
   for (const file of ALL_FILES) {
     loader.load(
-      `${base}/${file}?v=rig2`,
+      `${base}/${file}?v=rig3`,
       (gltf) => {
         const scene = gltf.scene;
         scene.traverse((child) => {
@@ -147,8 +146,19 @@ export function cloneRunnerGltf(team: TeamId): THREE.Group | null {
       mixer,
       actions,
       activeClip: null,
-      lastTimeSec: -1,
     };
+    mixer.addEventListener('finished', () => {
+      const runAct = ctrl.actions.run;
+      if (runAct && (ctrl.activeClip === 'jump' || ctrl.activeClip === 'slide')) {
+        const prev = ctrl.activeClip ? ctrl.actions[ctrl.activeClip] : undefined;
+        runAct.reset();
+        runAct.setEffectiveWeight(1);
+        runAct.timeScale = 1.18;
+        runAct.play();
+        if (prev && prev !== runAct) prev.crossFadeTo(runAct, 0.14, false);
+        ctrl.activeClip = 'run';
+      }
+    });
     const startClip = actions.run ? 'run' : Object.keys(actions)[0] ?? null;
     if (startClip && actions[startClip]) {
       actions[startClip]!.play();
@@ -207,7 +217,7 @@ function actionToClipName(action: ActionType, paused: boolean): string {
 export function animateGltfRunner(
   wrapper: THREE.Group,
   action: ActionType,
-  timeSec: number,
+  dtSec: number,
   paused: boolean,
 ): void {
   const ctrl = wrapper.userData.animCtrl as RunnerAnimController | undefined;
@@ -215,10 +225,7 @@ export function animateGltfRunner(
   if (!model) return;
 
   if (ctrl) {
-    const dt =
-      ctrl.lastTimeSec < 0 ? 0.016 : Math.min(0.06, Math.max(0.0, timeSec - ctrl.lastTimeSec));
-    ctrl.lastTimeSec = timeSec;
-
+    const dt = Math.min(0.05, Math.max(0.0, dtSec));
     const desired = actionToClipName(action, paused);
     const nextAction = ctrl.actions[desired] ?? ctrl.actions.run;
     const targetName = ctrl.actions[desired] ? desired : 'run';
@@ -227,12 +234,14 @@ export function animateGltfRunner(
       const prevAction = ctrl.activeClip ? ctrl.actions[ctrl.activeClip] : undefined;
       nextAction.reset();
       nextAction.setEffectiveWeight(1);
-      if (targetName === 'run') nextAction.timeScale = 1.15;
-      else if (targetName === 'dash') nextAction.timeScale = 1.45;
-      else nextAction.timeScale = 1.05;
+      if (targetName === 'run') nextAction.timeScale = 1.18;
+      else if (targetName === 'dash') nextAction.timeScale = 1.32;
+      else if (targetName === 'jump') nextAction.timeScale = 1.05;
+      else if (targetName === 'slide') nextAction.timeScale = 1.05;
+      else nextAction.timeScale = 1.0;
       nextAction.play();
       if (prevAction && prevAction !== nextAction) {
-        prevAction.crossFadeTo(nextAction, 0.12, false);
+        prevAction.crossFadeTo(nextAction, 0.14, false);
       }
       ctrl.activeClip = targetName;
     }
@@ -241,5 +250,5 @@ export function animateGltfRunner(
     return;
   }
 
-  model.position.y = paused ? 0 : Math.abs(Math.cos(timeSec * 11.2)) * 0.2;
+  model.position.y = paused ? 0 : Math.abs(Math.cos(performance.now() * 0.0112)) * 0.18;
 }

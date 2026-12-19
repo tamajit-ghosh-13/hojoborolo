@@ -492,7 +492,7 @@ export class ProjectorScene3D {
     this.camera.updateProjectionMatrix();
   }
 
-  private syncRunners(frame: ProjectorFrameMsg, paused: boolean): void {
+  private syncRunners(frame: ProjectorFrameMsg, dtSec: number, paused: boolean): void {
     const livingByTeam: Record<TeamId, ProjectorFrameMsg['pack']> = { red: [], blue: [], green: [] };
     const seen = new Set<string>();
 
@@ -550,7 +550,7 @@ export class ProjectorScene3D {
         entry.shadow.scale.setScalar(scale);
         entry.shadow.position.set(x, 0.04, z);
         const act = runnerStateToAction(stateIdx);
-        if (entry.gltf) animateGltfRunner(entry.gltf, act, this.animTimeSec + idx * 0.35, paused);
+        if (entry.gltf) animateGltfRunner(entry.gltf, act, dtSec, paused);
         else if (entry.rig) animateProjectorRunner(entry.rig, act, this.animTimeSec + idx * 0.35, paused);
 
         entry.nameEl.textContent = name;
@@ -727,7 +727,7 @@ export class ProjectorScene3D {
         }
       });
 
-      this.syncRunners(frame, paused);
+      this.syncRunners(frame, dtSec, paused);
       this.syncObstaclesAndHazards(frame, this.animTimeSec);
     }
 
