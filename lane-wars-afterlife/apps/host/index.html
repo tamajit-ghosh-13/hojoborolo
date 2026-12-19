@@ -3,48 +3,108 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Lane Wars — Host Panel</title>
+    <title>Lane Wars — Host Console</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <main class="host-shell">
       <header class="host-header">
-        <div>
+        <div class="brand-block">
+          <div class="eyebrow">HAUNTED CARNIVAL • LIVE CONSOLE</div>
           <h1>LANE WARS: HOST PANEL</h1>
-          <p id="host-meta" class="muted">Connecting…</p>
+          <div class="header-meta-row">
+            <span id="phase-pill" class="pill phase-lobby">LOBBY</span>
+            <span id="beat-pill" class="pill">Beat 0</span>
+            <span id="conn-pill" class="pill">Connecting…</span>
+            <span id="tick-pill" class="pill tick-good">Tick p95: 0 ms</span>
+          </div>
         </div>
-        <div id="host-stats" class="stats-pill">Tick p95: 0 ms</div>
+
+        <div class="join-card">
+          <img id="host-qr" src="/api/qr.svg" alt="Join QR code" />
+          <div class="join-info">
+            <div class="join-label">ROOM CODE</div>
+            <div id="host-room-code" class="room-code">----</div>
+            <div class="join-actions">
+              <button id="btn-copy-url" type="button" class="btn-mini">Copy Join URL</button>
+              <a id="link-projector" class="btn-mini link-btn" href="/projector" target="_blank" rel="noopener">Open Projector ↗</a>
+            </div>
+          </div>
+        </div>
       </header>
 
-      <section id="key-gate" class="panel hidden">
+      <section id="key-gate" class="panel key-gate hidden">
         <form id="key-form" class="key-form">
-          <label>Host Key (printed in server terminal)</label>
-          <input id="input-key" type="text" placeholder="Enter host key" required />
-          <button type="submit">Connect</button>
+          <div>
+            <div class="eyebrow">AUTH REQUIRED</div>
+            <label for="input-key">Host Key (printed in server terminal)</label>
+          </div>
+          <div class="key-input-row">
+            <input id="input-key" type="password" placeholder="Enter host key" required />
+            <button type="submit" class="primary">Connect Console</button>
+          </div>
         </form>
       </section>
 
-      <section id="controls-panel" class="panel">
-        <div class="btn-row">
-          <button id="btn-start" type="button" class="primary">Start Match</button>
-          <button id="btn-pause" type="button">Pause</button>
-          <button id="btn-skip" type="button">Skip Act</button>
-          <button id="btn-end" type="button" class="danger">End / Reveal</button>
-          <button id="btn-reset" type="button">New Match</button>
-          <button id="btn-balance" type="button" class="primary">Balance Lanes</button>
-          <button id="btn-bots" type="button">Add 10 Bots</button>
-          <button id="btn-mute" type="button">Mute: OFF</button>
-          <button id="btn-motion" type="button">Reduce Motion: OFF</button>
+      <section id="controls-panel" class="controls-grid">
+        <div class="panel control-group">
+          <div class="group-title">MATCH FLOW</div>
+          <div class="btn-row">
+            <button id="btn-start" type="button" class="primary">▶ Start Match</button>
+            <button id="btn-pause" type="button">⏸ Pause</button>
+            <button id="btn-skip" type="button">⏭ Skip Act</button>
+          </div>
+        </div>
+
+        <div class="panel control-group">
+          <div class="group-title">LANES &amp; BOTS</div>
+          <div class="btn-row">
+            <button id="btn-balance" type="button" class="primary">⚖ Balance Lanes</button>
+            <button id="btn-bots" type="button">🤖 Add 10 Bots</button>
+          </div>
+        </div>
+
+        <div class="panel control-group">
+          <div class="group-title">BROADCAST &amp; SAFETY</div>
+          <div class="btn-row">
+            <button id="btn-mute" type="button">🔊 Mute: OFF</button>
+            <button id="btn-motion" type="button">✦ Motion: ON</button>
+            <button id="btn-end" type="button" class="danger">🏁 End / Reveal</button>
+            <button id="btn-reset" type="button">↻ New Match</button>
+          </div>
         </div>
       </section>
 
       <section class="panel">
-        <h2>Lanes</h2>
-        <div id="runners-grid" class="runners-grid"></div>
+        <div class="section-head">
+          <h2>Lane Survival</h2>
+          <span id="lanes-summary" class="muted">0 alive / 0 total</span>
+        </div>
+        <div id="runners-grid" class="lanes-grid"></div>
       </section>
 
-      <section class="panel">
-        <h2>Roster (<span id="roster-count">0</span>)</h2>
+      <section class="panel roster-panel">
+        <div class="section-head roster-head">
+          <h2>Roster <span class="count-badge" id="roster-count">0</span></h2>
+          <div class="roster-tools">
+            <input id="roster-search" type="search" placeholder="Search player…" autocomplete="off" />
+            <div class="filter-pills" id="roster-filters">
+              <button type="button" class="filter-btn active" data-filter="all">All</button>
+              <button type="button" class="filter-btn" data-filter="alive">Alive</button>
+              <button type="button" class="filter-btn" data-filter="ghost">Ghosts</button>
+              <button type="button" class="filter-btn" data-filter="human">Humans</button>
+              <button type="button" class="filter-btn" data-filter="bot">Bots</button>
+            </div>
+          </div>
+        </div>
+        <div class="roster-cols">
+          <span>PLAYER</span>
+          <span>LANE</span>
+          <span>STATUS</span>
+          <span>DIST</span>
+          <span>SCORE</span>
+          <span></span>
+        </div>
         <div id="roster-list" class="roster-list"></div>
       </section>
     </main>

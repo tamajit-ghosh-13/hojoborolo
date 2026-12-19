@@ -293,60 +293,171 @@ function connectProjector(): void {
   });
 }
 
+const AWARD_ICONS: Record<RevealMsg['awards'][number]['id'], string> = {
+  last_survivor: '👑',
+  coin_magnet: '🪙',
+  ghost_of_the_night: '👻',
+  dash_master: '⚡',
+  iron_runner: '🛡️',
+};
+
 function renderReveal(reveal: RevealMsg): void {
   revealModal.classList.remove('hidden');
-  revealWinner.textContent = reveal.winningTeam
-    ? `BEST LANE: ${TEAM_META[reveal.winningTeam].label.toUpperCase()}`
-    : 'EVERYONE FELL!';
+  const winColor = reveal.winningTeam ? TEAM_META[reveal.winningTeam].color : '#ffd166';
+  revealModal.style.setProperty('--win-color', winColor);
+
+  if (reveal.winningTeam) {
+    const meta = TEAM_META[reveal.winningTeam];
+    const glyph = meta.shape === 'circle' ? '●' : meta.shape === 'square' ? '■' : '▲';
+    revealWinner.textContent = `🏆 ${glyph} ${meta.label.toUpperCase()} LANE WINS!`;
+    revealWinner.style.color = meta.color;
+  } else {
+    revealWinner.textContent = '👻 EVERYONE FELL — GHOSTS WIN!';
+    revealWinner.style.color = '#93e8ff';
+  }
 
   revealGrid.replaceChildren();
 
+  // Column 1: Last Survivor Hero Spotlight + Top-3 Podium
   const colHero = document.createElement('div');
-  colHero.className = 'reveal-col';
+  colHero.className = 'reveal-col reveal-col-hero';
   const hHero = document.createElement('h2');
-  hHero.textContent = 'LAST SURVIVOR';
+  hHero.textContent = '🏆 CHAMPION PODIUM';
   colHero.appendChild(hHero);
+
   const heroCard = document.createElement('div');
-  heroCard.className = 'reveal-card';
+  heroCard.className = 'reveal-hero-card';
   if (reveal.lastSurvivor) {
     const s = reveal.lastSurvivor;
+    const smeta = TEAM_META[s.team];
+    heroCard.style.borderColor = smeta.color;
+    heroCard.style.boxShadow = `0 0 36px ${smeta.color}44`;
+
+    const badge = document.createElement('div');
+    badge.className = 'hero-crown';
+    badge.textContent = '👑 LAST SURVIVOR';
+    badge.style.color = smeta.color;
+
     const title = document.createElement('div');
-    title.style.color = TEAM_META[s.team].color;
-    title.style.fontWeight = '900';
-    title.style.fontSize = '30px';
+    title.className = 'hero-name';
+    title.style.color = '#fff8e7';
     title.textContent = s.displayName;
-    const detail = document.createElement('div');
-    detail.className = 'reveal-roast';
-    detail.textContent = `${TEAM_META[s.team].label} Lane • ${s.hearts} ♥ left • ${s.survivedBeats} beats • ${s.distance.toFixed(0)} m`;
-    heroCard.append(title, detail);
+
+    const laneTag = document.createElement('div');
+    laneTag.className = 'hero-lane-tag';
+    laneTag.style.background = `${smeta.color}33`;
+    laneTag.style.borderColor = smeta.color;
+    laneTag.style.color = smeta.color;
+    laneTag.textContent = `${smeta.shape === 'circle' ? '●' : smeta.shape === 'square' ? '■' : '▲'} ${smeta.label.toUpperCase()} LANE`;
+
+    const stats = document.createElement('div');
+    stats.className = 'hero-stats';
+    for (const [val, lbl] of [
+      [`${s.hearts} ♥`, 'HEARTS'],
+      [`${s.survivedBeats}`, 'BEATS'],
+      [`${s.distance.toFixed(0)} m`, 'DISTANCE'],
+    ] as const) {
+      const box = document.createElement('div');
+      box.className = 'hero-stat';
+      const v = document.createElement('div');
+      v.className = 'hs-val';
+      v.textContent = val;
+      const l = document.createElement('div');
+      l.className = 'hs-lbl';
+      l.textContent = lbl;
+      box.append(v, l);
+      stats.appendChild(box);
+    }
+
+    heroCard.append(badge, title, laneTag, stats);
   } else {
-    heroCard.textContent = 'No runners finished.';
+    const none = document.createElement('div');
+    none.className = 'hero-name';
+    none.textContent = 'No survivors left!';
+    heroCard.appendChild(none);
   }
   colHero.appendChild(heroCard);
 
+  // Mini podium bars for #1-#3 leaderboard finishers
+  const podium = document.createElement('div');
+  podium.className = 'podium-row';
+  const medals = ['🥇', '🥈', '🥉'];
+  for (const [idx, entry] of reveal.leaderboard.slice(0, 3).entries()) {
+    const pc = document.createElement('div');
+    pc.className = `podium-chip rank-${idx + 1}`;
+    pc.style.borderColor = TEAM_META[entry.team].color;
+    const m = document.createElement('div');
+    m.className = 'pc-medal';
+    m.textContent = medals[idx] ?? `#${idx + 1}`;
+    const n = document.createElement('div');
+    n.className = 'pc-name';
+    n.textContent = entry.displayName;
+    const sc = document.createElement('div');
+    sc.className = 'pc-score';
+    sc.textContent = `${entry.score} pts`;
+    pc.append(m, n, sc);
+    podium.appendChild(pc);
+  }
+  colHero.appendChild(podium);
+
+  // Column 2: Awards Showcase
   const colAwards = document.createElement('div');
   colAwards.className = 'reveal-col';
   const hAw = document.createElement('h2');
-  hAw.textContent = 'AWARDS';
+  hAw.textContent = '✦ MATCH AWARDS';
   colAwards.appendChild(hAw);
   for (const aw of reveal.awards) {
     const card = document.createElement('div');
-    card.className = 'reveal-card';
-    card.textContent = `${aw.title}: ${aw.winnerName} (${aw.detail})`;
+    card.className = 'award-card';
+    card.style.borderLeftColor = TEAM_META[aw.team].color;
+
+    const icon = document.createElement('div');
+    icon.className = 'aw-icon';
+    icon.textContent = AWARD_ICONS[aw.id] ?? '🏅';
+
+    const body = document.createElement('div');
+    body.className = 'aw-body';
+    const title = document.createElement('div');
+    title.className = 'aw-title';
+    title.textContent = aw.title.toUpperCase();
+    const winner = document.createElement('div');
+    winner.className = 'aw-winner';
+    winner.style.color = TEAM_META[aw.team].color;
+    winner.textContent = aw.winnerName;
+    const detail = document.createElement('div');
+    detail.className = 'aw-detail';
+    detail.textContent = aw.detail;
+    body.append(title, winner, detail);
+
+    card.append(icon, body);
     colAwards.appendChild(card);
   }
 
+  // Column 3: Top Leaderboard
   const colBoard = document.createElement('div');
   colBoard.className = 'reveal-col';
   const hBd = document.createElement('h2');
-  hBd.textContent = 'TOP SCORE';
+  hBd.textContent = '★ LEADERBOARD';
   colBoard.appendChild(hBd);
-  for (const [idx, entry] of reveal.leaderboard.slice(0, 6).entries()) {
-    const card = document.createElement('div');
-    card.className = 'reveal-card';
-    const badge = entry.alive ? '♥' : '👻';
-    card.textContent = `#${idx + 1} ${badge} ${entry.displayName} — ${entry.score} pts`;
-    colBoard.appendChild(card);
+  for (const [idx, entry] of reveal.leaderboard.slice(0, 8).entries()) {
+    const row = document.createElement('div');
+    row.className = `lb-row${idx < 3 ? ' lb-top' : ''}`;
+    row.style.borderLeftColor = TEAM_META[entry.team].color;
+
+    const rank = document.createElement('span');
+    rank.className = 'lb-rank';
+    rank.textContent = idx < 3 ? medals[idx]! : `#${idx + 1}`;
+
+    const nm = document.createElement('span');
+    nm.className = 'lb-name';
+    nm.textContent = `${entry.alive ? '♥' : '👻'} ${entry.displayName}`;
+
+    const sc = document.createElement('span');
+    sc.className = 'lb-score';
+    sc.textContent = `${entry.score}`;
+
+    row.append(rank, nm, sc);
+    colBoard.appendChild(row);
   }
 
   revealGrid.append(colHero, colAwards, colBoard);
