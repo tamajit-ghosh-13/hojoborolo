@@ -8,6 +8,14 @@ import {
 import * as THREE from 'three';
 import type { RunnerCanvasState } from '../runnerCanvas.js';
 import { animateRunnerRig, buildRunnerModel, type RunnerRig } from './characters.js';
+import {
+  animateGltfRunner,
+  cloneHazardGltf,
+  cloneObstacleGltf,
+  cloneRunnerGltf,
+  hasRunnerGltf,
+  startPreloadGltfAssets,
+} from './gltfAssets.js';
 import { HazardMeshFactory } from './hazards.js';
 
 export interface RunnerRenderer {
@@ -121,6 +129,7 @@ export class RunnerScene3D implements RunnerRenderer {
   private readonly hazardLayer = new THREE.Group();
 
   private runnerRig: RunnerRig | null = null;
+  private runnerGltf: THREE.Group | null = null;
   private currentTeam: TeamId | null = null;
   private state: RunnerCanvasState | null = null;
   private lastServerUpdatePerf = 0;
@@ -247,6 +256,7 @@ export class RunnerScene3D implements RunnerRenderer {
 
     // Default red runner before first snapshot arrives so canvas is immediately rich
     this.ensureRunnerTeam('red');
+    startPreloadGltfAssets(() => this.onGltfLoaded());
     this.resizeIfNeeded();
   }
 
@@ -465,17 +475,52 @@ export class RunnerScene3D implements RunnerRenderer {
     return g;
   }
 
+  private onGltfLoaded(): void {
+    if (this.disposed) return;
+    if (this.currentTeam && !this.runnerGltf && hasRunnerGltf(this.currentTeam)) {
+      const team = this.currentTeam;
+      this.currentTeam = null;
+      this.ensureRunnerTeam(team);
+    }
+    // Clear any procedural pooled meshes so they upgrade to Blender GLBs on next frame
+    for (const [k, entry] of this.obstaclePool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.obstacleLayer.remove(entry.group);
+        this.obstaclePool.delete(k);
+      }
+    }
+    for (const [k, entry] of this.hazardPool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.hazardLayer.remove(entry.group);
+        this.hazardPool.delete(k);
+      }
+    }
+  }
+
   private ensureRunnerTeam(team: TeamId): void {
-    if (this.currentTeam === team && this.runnerRig) return;
+    if (this.currentTeam === team && (this.runnerRig || this.runnerGltf)) return;
     this.currentTeam = team;
 
     if (this.runnerRig) {
       this.scene.remove(this.runnerRig.root);
       disposeObjectTree(this.runnerRig.root);
+      this.runnerRig = null;
     }
-    this.runnerRig = buildRunnerModel(team);
-    this.runnerRig.root.position.set(0, 0, 0);
-    this.scene.add(this.runnerRig.root);
+    if (this.runnerGltf) {
+      this.scene.remove(this.runnerGltf);
+      this.runnerGltf = null;
+    }
+
+    const gltf = cloneRunnerGltf(team);
+    if (gltf) {
+      this.runnerGltf = gltf;
+      this.runnerGltf.position.set(0, 0, 0);
+      this.scene.add(this.runnerGltf);
+    } else {
+      this.runnerRig = buildRunnerModel(team);
+      this.runnerRig.root.position.set(0, 0, 0);
+      this.scene.add(this.runnerRig.root);
+    }
 
     const teamHex = new THREE.Color(TEAM_META[team].color);
     this.borderRailMat.color.copy(teamHex);
@@ -571,7 +616,7 @@ export class RunnerScene3D implements RunnerRenderer {
         let entry = this.obstaclePool.get(key);
         if (!entry || entry.kind !== obs.obstacle) {
           if (entry) this.obstacleLayer.remove(entry.group);
-          const group = this.hazardFactory.buildObstacle(obs.obstacle);
+          const group = cloneObstacleGltf(obs.obstacle) ?? this.hazardFactory.buildObstacle(obs.obstacle);
           entry = { group, kind: obs.obstacle };
           this.obstaclePool.set(key, entry);
           this.obstacleLayer.add(group);
@@ -583,9 +628,13 @@ export class RunnerScene3D implements RunnerRenderer {
         entry.group.position.set(0, 0, z);
 
         if (entry.group.userData.spin) {
-          entry.group.children.forEach((child, idx) => {
-            child.rotation.z = spinPhase * 2.6 + idx * 0.7;
-            child.position.y = 1.15 + (idx === 1 ? 0.35 : 0) + Math.sin(spinPhase * 4 + idx) * 0.08;
+          let coinIdx = 0;
+          entry.group.traverse((child) => {
+            if (child.name.includes('Coin_') || (!entry!.group.userData.isGltf && child.parent === entry!.group)) {
+              child.rotation.y = entry!.group.userData.isGltf ? spinPhase * 2.6 + coinIdx * 0.7 : 0;
+              if (!entry!.group.userData.isGltf) child.rotation.z = spinPhase * 2.6 + coinIdx * 0.7;
+              coinIdx += 1;
+            }
           });
         }
       }
@@ -610,7 +659,7 @@ export class RunnerScene3D implements RunnerRenderer {
         let entry = this.hazardPool.get(haz.id);
         if (!entry || entry.kind !== haz.hazard) {
           if (entry) this.hazardLayer.remove(entry.group);
-          const group = this.hazardFactory.buildHazard(haz.hazard);
+          const group = cloneHazardGltf(haz.hazard) ?? this.hazardFactory.buildHazard(haz.hazard);
           entry = { group, kind: haz.hazard };
           this.hazardPool.set(haz.id, entry);
           this.hazardLayer.add(group);
@@ -698,14 +747,19 @@ export class RunnerScene3D implements RunnerRenderer {
       rotor.rotation.z = this.animTimeSec * 0.14;
     }
 
-    // Runner animation & grounded shadow scaling
-    if (this.runnerRig) {
+    // Runner animation & grounded shadow scaling (Blender GLB preferred, procedural fallback)
+    let lift = 0;
+    if (this.runnerGltf) {
+      animateGltfRunner(this.runnerGltf, act, this.animTimeSec, paused);
+      const inner = this.runnerGltf.getObjectByName('gltfModel');
+      lift = Math.max(0, inner?.position.y ?? 0);
+    } else if (this.runnerRig) {
       animateRunnerRig(this.runnerRig, act, this.animTimeSec, paused);
-      const lift = Math.max(0, this.runnerRig.body.position.y - 1.02);
-      const shadowScale = Math.max(0.45, 1 - lift * 0.25);
-      this.contactShadow.scale.set(shadowScale, shadowScale, 1);
-      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.52 - lift * 0.14);
+      lift = Math.max(0, this.runnerRig.body.position.y - 1.02);
     }
+    const shadowScale = Math.max(0.45, 1 - lift * 0.25);
+    this.contactShadow.scale.set(shadowScale, shadowScale, 1);
+    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.52 - lift * 0.14);
 
     this.dashStreaks.visible = act === 'dash' && !paused;
     if (this.dashStreaks.visible) {

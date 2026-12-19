@@ -10,6 +10,14 @@ import {
 } from '@lane-wars/shared';
 import * as THREE from 'three';
 import { animateProjectorRunner, ProjectorAssetFactory, type ProjectorRunnerRig } from './assets3d.js';
+import {
+  animateGltfRunner,
+  cloneHazardGltf,
+  cloneObstacleGltf,
+  cloneRunnerGltf,
+  hasRunnerGltf,
+  startPreloadGltfAssets,
+} from './gltfAssets.js';
 
 export type ProjectorFrameMsg = Extract<ServerProjectorMessage, { t: 'frame' }>;
 
@@ -81,7 +89,9 @@ function runnerStateToAction(stateIdx: number): ActionType {
 }
 
 interface RunnerPoolEntry {
-  rig: ProjectorRunnerRig;
+  rig: ProjectorRunnerRig | null;
+  gltf: THREE.Group | null;
+  rootObj: THREE.Group;
   shadow: THREE.Mesh;
   team: TeamId;
   labelEl: HTMLDivElement;
@@ -186,6 +196,7 @@ export class ProjectorScene3D {
     this.buildSidelineGhosts();
 
     this.scene.add(this.obstacleLayer, this.hazardLayer, this.runnerLayer, this.fxLayer);
+    startPreloadGltfAssets(() => this.onGltfLoaded());
     this.resizeIfNeeded();
   }
 
@@ -377,10 +388,32 @@ export class ProjectorScene3D {
     }
   }
 
+  private onGltfLoaded(): void {
+    for (const [id, entry] of this.runnerPool.entries()) {
+      if (!entry.gltf && hasRunnerGltf(entry.team)) {
+        this.runnerLayer.remove(entry.rootObj, entry.shadow);
+        entry.labelEl.remove();
+        this.runnerPool.delete(id);
+      }
+    }
+    for (const [k, entry] of this.obstaclePool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.obstacleLayer.remove(entry.group);
+        this.obstaclePool.delete(k);
+      }
+    }
+    for (const [k, entry] of this.hazardPool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.hazardLayer.remove(entry.group);
+        this.hazardPool.delete(k);
+      }
+    }
+  }
+
   triggerElimination(playerId: string, name: string, teamIdx: number): void {
     const entry = this.runnerPool.get(playerId);
-    const x = entry ? entry.rig.root.position.x : LANE_X[TEAM_ORDER[teamIdx] ?? 'blue'];
-    const z = entry ? entry.rig.root.position.z : 0;
+    const x = entry ? entry.rootObj.position.x : LANE_X[TEAM_ORDER[teamIdx] ?? 'blue'];
+    const z = entry ? entry.rootObj.position.z : 0;
     const teamColor = TEAM_META[TEAM_ORDER[teamIdx] ?? 'blue'].color;
     this.spawnBurst(x, 1.5, z, teamColor, 14);
     if (!this.currFrame?.reduceMotion) {
@@ -482,12 +515,20 @@ export class ProjectorScene3D {
         let entry = this.runnerPool.get(id);
         if (!entry || entry.team !== team) {
           if (entry) {
-            this.runnerLayer.remove(entry.rig.root, entry.shadow);
+            this.runnerLayer.remove(entry.rootObj, entry.shadow);
             entry.labelEl.remove();
           }
-          const rig = this.assets.buildRunner(team);
+          const gltf = cloneRunnerGltf(team);
+          let rig: ProjectorRunnerRig | null = null;
+          let rootObj: THREE.Group;
+          if (gltf) {
+            rootObj = gltf;
+          } else {
+            rig = this.assets.buildRunner(team);
+            rootObj = rig.root;
+          }
           const shadow = this.assets.buildShadow();
-          this.runnerLayer.add(rig.root, shadow);
+          this.runnerLayer.add(rootObj, shadow);
           const labelEl = document.createElement('div');
           labelEl.className = `proj-runner-pill team-${team}`;
           const nameEl = document.createElement('span');
@@ -495,31 +536,33 @@ export class ProjectorScene3D {
           heartsEl.className = 'prp-hearts';
           labelEl.append(nameEl, heartsEl);
           this.labelsLayer.appendChild(labelEl);
-          entry = { rig, shadow, team, labelEl, nameEl, heartsEl };
+          entry = { rig, gltf, rootObj, shadow, team, labelEl, nameEl, heartsEl };
           this.runnerPool.set(id, entry);
         }
 
         const row = Math.floor(idx / 3);
         const x = laneX + laneSlot * 2.05;
         const z = Math.max(-14, Math.min(7.5, row * 2.1 - distDelta * 0.22 - 1.5));
-        entry.rig.root.visible = true;
-        entry.rig.root.scale.setScalar(scale);
-        entry.rig.root.position.set(x, 0, z);
+        entry.rootObj.visible = true;
+        entry.rootObj.scale.setScalar(scale);
+        entry.rootObj.position.set(x, 0, z);
         entry.shadow.visible = true;
         entry.shadow.scale.setScalar(scale);
         entry.shadow.position.set(x, 0.04, z);
-        animateProjectorRunner(entry.rig, runnerStateToAction(stateIdx), this.animTimeSec + idx * 0.35, paused);
+        const act = runnerStateToAction(stateIdx);
+        if (entry.gltf) animateGltfRunner(entry.gltf, act, this.animTimeSec + idx * 0.35, paused);
+        else if (entry.rig) animateProjectorRunner(entry.rig, act, this.animTimeSec + idx * 0.35, paused);
 
         entry.nameEl.textContent = name;
         entry.heartsEl.textContent = hearts > 0 && hearts <= 3 ? '♥'.repeat(hearts) : '';
         entry.labelEl.style.display = 'flex';
-        activeList.push({ entry, px: x, py: z, headY: 2.35 * scale + (runnerStateToAction(stateIdx) === 'jump' ? 1.1 : 0) });
+        activeList.push({ entry, px: x, py: z, headY: 2.35 * scale + (act === 'jump' ? 1.1 : 0) });
       });
     }
 
     for (const [id, entry] of this.runnerPool.entries()) {
       if (!seen.has(id)) {
-        this.runnerLayer.remove(entry.rig.root, entry.shadow);
+        this.runnerLayer.remove(entry.rootObj, entry.shadow);
         entry.labelEl.remove();
         this.runnerPool.delete(id);
       }
@@ -569,7 +612,7 @@ export class ProjectorScene3D {
       let entry = this.obstaclePool.get(key);
       if (!entry || entry.kind !== obs.kind) {
         if (entry) this.obstacleLayer.remove(entry.group);
-        const group = this.assets.buildObstacle(obs.kind);
+        const group = cloneObstacleGltf(obs.kind) ?? this.assets.buildObstacle(obs.kind);
         entry = { group, kind: obs.kind };
         this.obstaclePool.set(key, entry);
         this.obstacleLayer.add(group);
@@ -598,7 +641,7 @@ export class ProjectorScene3D {
       let entry = this.hazardPool.get(haz.id);
       if (!entry || entry.kind !== haz.hazard) {
         if (entry) this.hazardLayer.remove(entry.group);
-        const group = this.assets.buildHazard(haz.hazard);
+        const group = cloneHazardGltf(haz.hazard) ?? this.assets.buildHazard(haz.hazard);
         const halo = new THREE.Mesh(
           new THREE.RingGeometry(1.4, 2.05, 20),
           new THREE.MeshBasicMaterial({

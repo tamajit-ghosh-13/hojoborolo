@@ -11,6 +11,14 @@ import {
 } from '@lane-wars/shared';
 import * as THREE from 'three';
 import { animateRunnerRig, buildRunnerModel, type RunnerRig } from './characters.js';
+import {
+  animateGltfRunner,
+  cloneHazardGltf,
+  cloneObstacleGltf,
+  cloneRunnerGltf,
+  hasRunnerGltf,
+  startPreloadGltfAssets,
+} from './gltfAssets.js';
 import { HazardMeshFactory } from './hazards.js';
 
 export interface GhostSpectatorState {
@@ -118,7 +126,9 @@ function runnerStateToAction(stateIdx: number): ActionType {
 }
 
 interface RunnerSlotEntry {
-  rig: RunnerRig;
+  rig: RunnerRig | null;
+  gltf: THREE.Group | null;
+  rootObj: THREE.Group;
   shadow: THREE.Mesh;
   labelEl: HTMLDivElement;
   nameEl: HTMLSpanElement;
@@ -252,6 +262,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     this.scene.add(this.runnerLayer);
 
     this.applyLaneTheme('red');
+    startPreloadGltfAssets(() => this.onGltfLoaded());
     this.resizeIfNeeded();
   }
 
@@ -396,10 +407,29 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     }
   }
 
+  private onGltfLoaded(): void {
+    if (this.disposed) return;
+    if (hasRunnerGltf(this.activeLane) && this.runnerSlots.some((s) => !s.gltf)) {
+      this.clearRunnerSlots();
+    }
+    for (const [k, entry] of this.obstaclePool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.obstacleLayer.remove(entry.group);
+        this.obstaclePool.delete(k);
+      }
+    }
+    for (const [k, entry] of this.hazardPool.entries()) {
+      if (!entry.group.userData.isGltf) {
+        this.hazardLayer.remove(entry.group);
+        this.hazardPool.delete(k);
+      }
+    }
+  }
+
   private clearRunnerSlots(): void {
     for (const slot of this.runnerSlots) {
-      this.runnerLayer.remove(slot.rig.root, slot.shadow);
-      disposeObjectTree(slot.rig.root);
+      this.runnerLayer.remove(slot.rootObj, slot.shadow);
+      if (slot.rig) disposeObjectTree(slot.rig.root);
       slot.shadow.geometry.dispose();
       (slot.shadow.material as THREE.Material).dispose();
       slot.labelEl.remove();
@@ -411,9 +441,18 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     const existing = this.runnerSlots[index];
     if (existing) return existing;
 
-    const rig = buildRunnerModel(this.activeLane);
-    rig.root.scale.setScalar(0.84);
-    this.runnerLayer.add(rig.root);
+    const gltf = cloneRunnerGltf(this.activeLane);
+    let rig: RunnerRig | null = null;
+    let rootObj: THREE.Group;
+    if (gltf) {
+      rootObj = gltf;
+      rootObj.scale.setScalar(0.84);
+    } else {
+      rig = buildRunnerModel(this.activeLane);
+      rootObj = rig.root;
+      rootObj.scale.setScalar(0.84);
+    }
+    this.runnerLayer.add(rootObj);
 
     const shadow = new THREE.Mesh(
       new THREE.CircleGeometry(0.58, 12),
@@ -437,7 +476,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     labelEl.append(nameEl, heartsEl);
     this.labelsLayer.appendChild(labelEl);
 
-    const entry: RunnerSlotEntry = { rig, shadow, labelEl, nameEl, heartsEl };
+    const entry: RunnerSlotEntry = { rig, gltf, rootObj, shadow, labelEl, nameEl, heartsEl };
     this.runnerSlots[index] = entry;
     return entry;
   }
@@ -503,7 +542,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
         let entry = this.obstaclePool.get(key);
         if (!entry || entry.kind !== obs.obstacle) {
           if (entry) this.obstacleLayer.remove(entry.group);
-          const group = this.hazardFactory.buildObstacle(obs.obstacle);
+          const group = cloneObstacleGltf(obs.obstacle) ?? this.hazardFactory.buildObstacle(obs.obstacle);
           entry = { group, kind: obs.obstacle };
           this.obstaclePool.set(key, entry);
           this.obstacleLayer.add(group);
@@ -540,7 +579,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
         let entry = this.hazardPool.get(haz.id);
         if (!entry || entry.kind !== haz.hazard) {
           if (entry) this.hazardLayer.remove(entry.group);
-          const group = this.hazardFactory.buildHazard(haz.hazard);
+          const group = cloneHazardGltf(haz.hazard) ?? this.hazardFactory.buildHazard(haz.hazard);
           // Add glowing spectral targeting halo underneath each active Ghost trap
           const halo = new THREE.Mesh(
             new THREE.RingGeometry(1.3, 1.85, 20),
@@ -651,18 +690,20 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
       const entry = this.ensureRunnerSlot(i);
       const x = slot * 2.05;
       const z = Math.max(-7.5, Math.min(3.5, -distDelta * 0.28));
-      entry.rig.root.visible = true;
-      entry.rig.root.position.set(x, 0, z);
+      entry.rootObj.visible = true;
+      entry.rootObj.position.set(x, 0, z);
       entry.shadow.visible = true;
       entry.shadow.position.set(x, 0.04, z);
-      animateRunnerRig(entry.rig, runnerStateToAction(stateIdx), this.animTimeSec + i * 0.4, paused);
+      const act = runnerStateToAction(stateIdx);
+      if (entry.gltf) animateGltfRunner(entry.gltf, act, this.animTimeSec + i * 0.4, paused);
+      else if (entry.rig) animateRunnerRig(entry.rig, act, this.animTimeSec + i * 0.4, paused);
       entry.nameEl.textContent = name;
       entry.heartsEl.textContent = '♥'.repeat(Math.min(3, Math.max(0, hearts)));
       entry.labelEl.style.display = 'flex';
     }
     for (let i = runners.length; i < this.runnerSlots.length; i += 1) {
       const entry = this.runnerSlots[i]!;
-      entry.rig.root.visible = false;
+      entry.rootObj.visible = false;
       entry.shadow.visible = false;
       entry.labelEl.style.display = 'none';
     }
@@ -675,7 +716,7 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     const pending: Array<{ entry: RunnerSlotEntry; px: number; py: number }> = [];
     for (let i = 0; i < runners.length; i += 1) {
       const entry = this.runnerSlots[i]!;
-      this.projVec.set(entry.rig.root.position.x, 2.35, entry.rig.root.position.z);
+      this.projVec.set(entry.rootObj.position.x, 2.35, entry.rootObj.position.z);
       this.projVec.project(this.camera);
       if (this.projVec.z > 1) {
         entry.labelEl.style.display = 'none';

@@ -85,6 +85,8 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
 };
 
 function findWorkspaceRoot(): string {
@@ -117,9 +119,14 @@ function serveStaticDir(
 
   const ext = path.extname(targetFile);
   const isImmutableAsset = reqPath.startsWith('/assets/') && ext !== '.html';
+  const isModelAsset = reqPath.startsWith('/models/') && (ext === '.glb' || ext === '.gltf');
   res.writeHead(200, {
     'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
-    'cache-control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-store',
+    'cache-control': isImmutableAsset
+      ? 'public, max-age=31536000, immutable'
+      : isModelAsset
+        ? 'public, max-age=86400'
+        : 'no-store',
   });
   fs.createReadStream(targetFile).pipe(res);
 }
