@@ -45,6 +45,13 @@ importers:
       '@lane-wars/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
+    devDependencies:
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
 
   apps/server:
     dependencies:

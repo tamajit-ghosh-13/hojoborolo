@@ -9,6 +9,7 @@
   <body>
     <div id="stage" class="stage">
       <canvas id="road-canvas" width="1920" height="1080"></canvas>
+      <div id="label-layer" class="label-layer"></div>
 
       <div id="qr-box" class="qr-box">
         <img id="qr-img" src="/api/qr.svg" alt="Join QR code" />
@@ -18,6 +19,22 @@
           <div id="player-count" class="player-count">0 players</div>
         </div>
       </div>
+
+      <div id="phase-bar" class="hud-card phase-bar hidden">
+        <div id="phase-title" class="phase-title">LOBBY — SCAN QR TO JOIN</div>
+        <div class="beat-track">
+          <div id="beat-fill" class="beat-fill"></div>
+        </div>
+      </div>
+
+      <div id="ghost-badge" class="hud-card ghost-badge-hud hidden">
+        <div id="ghost-badge-count" class="gb-count">👻 GHOSTS: 0</div>
+        <div id="ghost-badge-sub" class="gb-sub">HAUNT READY</div>
+      </div>
+
+      <div id="team-rail" class="team-rail hidden"></div>
+
+      <div id="event-banner" class="hud-card event-banner hidden"></div>
 
       <div id="ticker" class="ticker" aria-live="polite"></div>
 

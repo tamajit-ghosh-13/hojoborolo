@@ -15,6 +15,7 @@ import {
   drawPlumGoldCard,
   projectLanePosition,
 } from './diorama.js';
+import { ProjectorScene3D } from './scene3d/projectorScene3d.js';
 import { buildSpriteCache } from './sprites.js';
 
 type FrameMsg = Extract<ServerProjectorMessage, { t: 'frame' }>;
@@ -36,18 +37,49 @@ interface RisingGhost {
   name: string;
 }
 
-const canvas = document.getElementById('road-canvas') as HTMLCanvasElement;
-const ctx = canvas.getContext('2d')!;
+const initialCanvas = document.getElementById('road-canvas') as HTMLCanvasElement;
+const labelLayer = document.getElementById('label-layer') as HTMLElement;
 const qrBox = document.getElementById('qr-box') as HTMLElement;
 const roomCodeEl = document.getElementById('room-code') as HTMLElement;
 const playerCountEl = document.getElementById('player-count') as HTMLElement;
+const phaseBar = document.getElementById('phase-bar') as HTMLElement;
+const phaseTitleEl = document.getElementById('phase-title') as HTMLElement;
+const beatFillEl = document.getElementById('beat-fill') as HTMLElement;
+const ghostBadgeEl = document.getElementById('ghost-badge') as HTMLElement;
+const ghostBadgeCountEl = document.getElementById('ghost-badge-count') as HTMLElement;
+const ghostBadgeSubEl = document.getElementById('ghost-badge-sub') as HTMLElement;
+const teamRailEl = document.getElementById('team-rail') as HTMLElement;
+const eventBannerEl = document.getElementById('event-banner') as HTMLElement;
 const tickerEl = document.getElementById('ticker') as HTMLElement;
 const revealModal = document.getElementById('reveal-modal') as HTMLElement;
 const revealWinner = document.getElementById('reveal-winner') as HTMLElement;
 const revealGrid = document.getElementById('reveal-grid') as HTMLElement;
 
-const sprites = buildSpriteCache();
-const diorama = buildDioramaCache();
+let scene3d: ProjectorScene3D | null = null;
+let canvas: HTMLCanvasElement = initialCanvas;
+let ctx!: CanvasRenderingContext2D;
+let sprites!: ReturnType<typeof buildSpriteCache>;
+let diorama!: ReturnType<typeof buildDioramaCache>;
+
+try {
+  scene3d = new ProjectorScene3D(initialCanvas, labelLayer);
+  scene3d.start();
+  phaseBar.classList.remove('hidden');
+  ghostBadgeEl.classList.remove('hidden');
+  teamRailEl.classList.remove('hidden');
+} catch (err) {
+  console.warn('[projector] WebGL unavailable, falling back to 2.5D diorama:', err);
+  const fallback = document.createElement('canvas');
+  fallback.id = initialCanvas.id;
+  fallback.width = STAGE_W;
+  fallback.height = STAGE_H;
+  initialCanvas.replaceWith(fallback);
+  canvas = fallback;
+  ctx = canvas.getContext('2d')!;
+  sprites = buildSpriteCache();
+  diorama = buildDioramaCache();
+}
+
 const sfx = new SoundEffects();
 const particles: Particle[] = [];
 const risingGhosts: RisingGhost[] = [];
@@ -79,6 +111,85 @@ function spawnParticles(x: number, y: number, color: string, count: number): voi
   }
 }
 
+function updateBroadcastHud(frame: FrameMsg): void {
+  const phaseLabel =
+    frame.phase === 'lobby'
+      ? 'LOBBY — SCAN QR TO JOIN'
+      : frame.phase === 'act1'
+        ? `ACT I: WARMUP • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
+        : frame.phase === 'act2'
+          ? `ACT II: SPEED RAMP • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
+          : frame.phase === 'act3'
+            ? `ACT III: SUDDEN DEATH • BEAT ${frame.beat}${frame.paused ? ' (PAUSED)' : ''}`
+            : 'MATCH OVER';
+  phaseTitleEl.textContent = phaseLabel;
+  beatFillEl.style.width = `${Math.round(frame.beatProgress * 100)}%`;
+
+  const totalGhosts =
+    frame.teams.red.ghostCount + frame.teams.blue.ghostCount + frame.teams.green.ghostCount;
+  ghostBadgeEl.classList.toggle('active', totalGhosts > 0);
+  ghostBadgeCountEl.textContent = `👻 GHOSTS: ${totalGhosts}`;
+  ghostBadgeSubEl.textContent =
+    frame.hauntHazards.length > 0 ? `${frame.hauntHazards.length} HAUNTS LIVE` : 'HAUNT READY';
+
+  teamRailEl.replaceChildren();
+  for (const team of TEAM_ORDER) {
+    const summary = frame.teams[team];
+    const meta = TEAM_META[team];
+    const pct = summary.totalCount > 0 ? Math.round((summary.aliveCount / summary.totalCount) * 100) : 0;
+    const glyph = meta.shape === 'circle' ? '●' : meta.shape === 'square' ? '■' : '▲';
+
+    const card = document.createElement('div');
+    card.className = 'team-card';
+    card.style.borderColor = meta.color;
+
+    const top = document.createElement('div');
+    top.className = 'tc-top';
+    const title = document.createElement('span');
+    title.style.color = meta.color;
+    title.textContent = `${glyph} ${meta.label.toUpperCase()}`;
+    const gh = document.createElement('span');
+    gh.className = 'tc-ghost';
+    gh.textContent = summary.ghostCount > 0 ? `👻 ${summary.ghostCount}` : `${summary.totalCount} total`;
+    top.append(title, gh);
+
+    const bar = document.createElement('div');
+    bar.className = 'tc-bar';
+    const fill = document.createElement('div');
+    fill.className = 'tc-fill';
+    fill.style.width = `${pct}%`;
+    fill.style.background = meta.color;
+    const aliveTxt = document.createElement('span');
+    aliveTxt.className = 'tc-alive-text';
+    aliveTxt.textContent = `ALIVE: ${summary.aliveCount} / ${summary.totalCount}`;
+    bar.append(fill, aliveTxt);
+
+    const foot = document.createElement('div');
+    foot.className = 'tc-meta';
+    const lead = document.createElement('span');
+    lead.textContent = `LEAD: ${summary.topDistance.toFixed(0)} m`;
+    const status = document.createElement('span');
+    status.style.color = summary.revivedOnce ? '#2bd47d' : summary.aliveCount === 0 && summary.totalCount > 0 ? '#93e8ff' : '#cbbbe8';
+    status.textContent =
+      summary.totalCount > 0 && summary.aliveCount === 0
+        ? 'HAUNTING'
+        : summary.revivedOnce
+          ? 'REVIVED'
+          : 'LAST WINS';
+    foot.append(lead, status);
+
+    card.append(top, bar, foot);
+    teamRailEl.appendChild(card);
+  }
+
+  if (frame.overlay) {
+    eventBannerEl.textContent = frame.overlay.text;
+    eventBannerEl.classList.remove('hidden');
+  } else {
+    eventBannerEl.classList.add('hidden');
+  }
+}
+
 function connectProjector(): void {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${window.location.host}/projector`);
@@ -99,6 +210,15 @@ function connectProjector(): void {
       roomCodeEl.textContent = msg.roomCode;
       playerCountEl.textContent = `${msg.playerCount} players`;
       qrBox.classList.toggle('compact', msg.phase !== 'lobby');
+
+      if (scene3d) {
+        scene3d.setFrame(msg);
+        updateBroadcastHud(msg);
+        if (performance.now() - lastTickerUpdatePerf >= 450) {
+          lastTickerUpdatePerf = performance.now();
+          updateTickerDom(msg);
+        }
+      }
 
       if (msg.phase === 'lobby') {
         prevAliveMap.clear();
@@ -122,10 +242,14 @@ function connectProjector(): void {
         const wasAlive = prevAliveMap.get(id);
         if (wasAlive === true && !alive && msg.phase !== 'lobby') {
           someoneDied = true;
-          const pos = lastPosMap.get(id) ?? projectLanePosition(teamIdx, 0);
-          spawnParticles(pos.x, pos.y - 24, TEAM_META[TEAM_ORDER[teamIdx]!].color, 20);
-          if (risingGhosts.length < 18) {
-            risingGhosts.push({ x: pos.x, y: pos.y - 40, life: 1, name });
+          if (scene3d) {
+            scene3d.triggerElimination(id, name, teamIdx);
+          } else {
+            const pos = lastPosMap.get(id) ?? projectLanePosition(teamIdx, 0);
+            spawnParticles(pos.x, pos.y - 24, TEAM_META[TEAM_ORDER[teamIdx]!].color, 20);
+            if (risingGhosts.length < 18) {
+              risingGhosts.push({ x: pos.x, y: pos.y - 40, life: 1, name });
+            }
           }
         }
         prevAliveMap.set(id, alive);
@@ -141,14 +265,22 @@ function connectProjector(): void {
       }
     } else if (msg.t === 'combo') {
       sfx.playCombo();
-      const laneIdx = TEAM_ORDER.indexOf(msg.lane);
-      const pos = projectLanePosition(laneIdx >= 0 ? laneIdx : 1, 0.7);
-      spawnParticles(pos.x, pos.y, '#ffd166', 36);
+      if (scene3d) {
+        scene3d.triggerBurstOnLane(msg.lane, '#ffd166', 28);
+      } else {
+        const laneIdx = TEAM_ORDER.indexOf(msg.lane);
+        const pos = projectLanePosition(laneIdx >= 0 ? laneIdx : 1, 0.7);
+        spawnParticles(pos.x, pos.y, '#ffd166', 36);
+      }
     } else if (msg.t === 'revival') {
       sfx.playRevival();
-      const laneIdx = TEAM_ORDER.indexOf(msg.team);
-      const pos = projectLanePosition(laneIdx >= 0 ? laneIdx : 1, 0);
-      spawnParticles(pos.x, pos.y - 40, TEAM_META[msg.team].color, 32);
+      if (scene3d) {
+        scene3d.triggerBurstOnLane(msg.team, TEAM_META[msg.team].color, 26);
+      } else {
+        const laneIdx = TEAM_ORDER.indexOf(msg.team);
+        const pos = projectLanePosition(laneIdx >= 0 ? laneIdx : 1, 0);
+        spawnParticles(pos.x, pos.y - 40, TEAM_META[msg.team].color, 32);
+      }
     } else if (msg.t === 'reveal') {
       revealData = msg;
       renderReveal(msg);
@@ -716,4 +848,6 @@ window.addEventListener('keydown', () => sfx.unlock(), { once: true });
 
 if (revealData) renderReveal(revealData);
 connectProjector();
-requestAnimationFrame(drawFrame);
+if (!scene3d) {
+  requestAnimationFrame(drawFrame);
+}

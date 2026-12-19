@@ -1,0 +1,739 @@
+import {
+  RUNNER_STATES,
+  TEAM_META,
+  TEAM_ORDER,
+  type ActionType,
+  type HazardKind,
+  type ObstacleKind,
+  type ServerProjectorMessage,
+  type TeamId,
+} from '@lane-wars/shared';
+import * as THREE from 'three';
+import { animateProjectorRunner, ProjectorAssetFactory, type ProjectorRunnerRig } from './assets3d.js';
+
+export type ProjectorFrameMsg = Extract<ServerProjectorMessage, { t: 'frame' }>;
+
+const LANE_X: Record<TeamId, number> = {
+  red: -7.8,
+  blue: 0,
+  green: 7.8,
+};
+const LANE_WIDTH = 5.6;
+const PLANK_SPACING = 1.4;
+const PLANK_COUNT = 46;
+const TRACK_MIN_Z = -52;
+const TRACK_MAX_Z = 12;
+const TRACK_SPAN = TRACK_MAX_Z - TRACK_MIN_Z;
+const Z_PER_BEAT = 11.5;
+
+const TEAM_PLANK_A: Record<TeamId, number> = {
+  red: 0x5c2b3a,
+  blue: 0x263864,
+  green: 0x214c42,
+};
+const TEAM_PLANK_B: Record<TeamId, number> = {
+  red: 0x451e2b,
+  blue: 0x1b294a,
+  green: 0x163830,
+};
+
+function makeRadialGlowTexture(innerRgba: string, midRgba: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 8, 128, 128, 126);
+  grad.addColorStop(0.0, innerRgba);
+  grad.addColorStop(0.45, midRgba);
+  grad.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeSkyTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, '#090517');
+  grad.addColorStop(0.32, '#1e0f40');
+  grad.addColorStop(0.64, '#3d1c6b');
+  grad.addColorStop(0.86, '#231144');
+  grad.addColorStop(1.0, '#100822');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 4, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function runnerStateToAction(stateIdx: number): ActionType {
+  const s = RUNNER_STATES[stateIdx] ?? 'run';
+  if (s === 'jump') return 'jump';
+  if (s === 'slide') return 'slide';
+  if (s === 'dash') return 'dash';
+  if (s === 'collect') return 'collect';
+  return 'hold';
+}
+
+interface RunnerPoolEntry {
+  rig: ProjectorRunnerRig;
+  shadow: THREE.Mesh;
+  team: TeamId;
+  labelEl: HTMLDivElement;
+  nameEl: HTMLSpanElement;
+  heartsEl: HTMLSpanElement;
+}
+
+interface RisingGhostEntry {
+  mesh: THREE.Group;
+  life: number;
+  labelEl: HTMLDivElement;
+}
+
+interface BurstParticle {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+}
+
+/**
+ * Full-bleed Three.js 3D Haunted Carnival stadium scene for /projector.
+ * Renders all 3 team boardwalks side by side, up to 100 individual Style A 3D runners
+ * with non-overlapping floating username pills, live road hurdles, Ghost Legion traps,
+ * sideline spectral ghosts, Ferris wheel, moon, lanterns, and elimination bursts.
+ */
+export class ProjectorScene3D {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly labelsLayer: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly assets: ProjectorAssetFactory;
+
+  private readonly planks: THREE.Mesh[] = [];
+  private readonly lanternPosts: THREE.Group[] = [];
+  private readonly sidelineGhosts: THREE.Group[] = [];
+  private readonly ferrisWheel: THREE.Group;
+  private readonly runnerLayer = new THREE.Group();
+  private readonly obstacleLayer = new THREE.Group();
+  private readonly hazardLayer = new THREE.Group();
+  private readonly fxLayer = new THREE.Group();
+
+  private readonly runnerPool = new Map<string, RunnerPoolEntry>();
+  private readonly obstaclePool = new Map<string, { group: THREE.Group; kind: ObstacleKind }>();
+  private readonly hazardPool = new Map<string, { group: THREE.Group; kind: HazardKind }>();
+  private readonly risingGhosts: RisingGhostEntry[] = [];
+  private readonly particles: BurstParticle[] = [];
+  private readonly particleGeo = new THREE.OctahedronGeometry(0.22, 0);
+  private readonly projVec = new THREE.Vector3();
+
+  private prevFrame: ProjectorFrameMsg | null = null;
+  private currFrame: ProjectorFrameMsg | null = null;
+  private lastFramePerf = 0;
+  private scrollDistance = 0;
+  private animTimeSec = 0;
+  private shakeUntilPerf = 0;
+  private lastCssW = 0;
+  private lastCssH = 0;
+  private rafId: number | null = null;
+
+  constructor(canvas: HTMLCanvasElement, labelsLayer: HTMLElement) {
+    this.canvas = canvas;
+    this.labelsLayer = labelsLayer;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = makeSkyTexture();
+    this.scene.fog = new THREE.FogExp2(0x1b0e36, 0.0115);
+
+    // Slight left offset shifts the 3 lanes cleanly right of the left-rail survival cards
+    this.camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.5, 160);
+    this.camera.position.set(-2.6, 10.6, 22.8);
+    this.camera.lookAt(-2.6, 1.35, -13);
+    this.scene.add(this.camera);
+
+    // Lighting
+    this.scene.add(new THREE.HemisphereLight(0xb8a3ff, 0x2c174d, 1.15));
+    const keyLight = new THREE.DirectionalLight(0xffe4b5, 1.45);
+    keyLight.position.set(12, 22, 18);
+    this.scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x67e8f9, 0.72);
+    rimLight.position.set(-14, 12, -16);
+    this.scene.add(rimLight);
+
+    this.assets = new ProjectorAssetFactory();
+    this.buildSkyAndStars();
+    this.ferrisWheel = this.buildFerrisWheel();
+    this.scene.add(this.ferrisWheel);
+    this.buildThreeLanes();
+    this.buildLanternsAndTents();
+    this.buildSidelineGhosts();
+
+    this.scene.add(this.obstacleLayer, this.hazardLayer, this.runnerLayer, this.fxLayer);
+    this.resizeIfNeeded();
+  }
+
+  private buildSkyAndStars(): void {
+    const moon = new THREE.Mesh(
+      new THREE.CircleGeometry(4.6, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfef3c7, fog: false }),
+    );
+    moon.position.set(-25.5, 17.5, -68);
+    this.scene.add(moon);
+
+    const moonHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(22, 22),
+      new THREE.MeshBasicMaterial({
+        map: makeRadialGlowTexture('rgba(253, 230, 138, 0.42)', 'rgba(253, 230, 138, 0.1)'),
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      }),
+    );
+    moonHalo.position.set(-25.5, 17.5, -69);
+    this.scene.add(moonHalo);
+
+    const horizonGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(110, 48),
+      new THREE.MeshBasicMaterial({
+        map: makeRadialGlowTexture('rgba(168, 85, 247, 0.34)', 'rgba(126, 34, 206, 0.12)'),
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      }),
+    );
+    horizonGlow.position.set(-1, 8, -62);
+    this.scene.add(horizonGlow);
+
+    const starPositions: number[] = [];
+    for (let i = 0; i < 96; i += 1) {
+      starPositions.push(
+        Math.sin(i * 91.7) * 65,
+        12 + Math.abs(Math.cos(i * 47.3)) * 30,
+        -58 - (i % 10) * 3,
+      );
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
+    this.scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xfef3c7, size: 0.55, fog: false })));
+  }
+
+  private buildFerrisWheel(): THREE.Group {
+    const root = new THREE.Group();
+    root.position.set(17.5, 13.5, -56);
+    const frameMat = new THREE.MeshBasicMaterial({ color: 0x3b1f63, fog: true });
+    const glowRimMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, fog: true });
+    const wheel = new THREE.Group();
+    wheel.name = 'wheelRotor';
+    wheel.add(
+      new THREE.Mesh(new THREE.TorusGeometry(11.5, 0.34, 6, 22), glowRimMat),
+      new THREE.Mesh(new THREE.TorusGeometry(8.0, 0.22, 6, 18), frameMat),
+    );
+    for (let i = 0; i < 14; i += 1) {
+      const a = (Math.PI * 2 * i) / 14;
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.18, 22.8, 0.18), frameMat);
+      spoke.rotation.z = a;
+      wheel.add(spoke);
+      const pod = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), glowRimMat);
+      pod.position.set(Math.cos(a) * 11.5, Math.sin(a) * 11.5, 0.25);
+      wheel.add(pod);
+    }
+    root.add(wheel);
+    for (const s of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.7, 18, 0.7), frameMat);
+      leg.position.set(s * 4.5, -7.8, -0.5);
+      leg.rotation.z = s * 0.28;
+      root.add(leg);
+    }
+    return root;
+  }
+
+  private buildThreeLanes(): void {
+    const abyss = new THREE.Mesh(
+      new THREE.PlaneGeometry(180, 140),
+      new THREE.MeshBasicMaterial({ color: 0x0d061c }),
+    );
+    abyss.rotation.x = -Math.PI / 2;
+    abyss.position.set(0, -0.65, -24);
+    this.scene.add(abyss);
+
+    const plankGeo = new THREE.BoxGeometry(LANE_WIDTH, 0.16, PLANK_SPACING - 0.14);
+    const railGeo = new THREE.BoxGeometry(0.12, 0.1, TRACK_SPAN + 6);
+    const curbGeo = new THREE.BoxGeometry(0.26, 0.26, TRACK_SPAN + 6);
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.3 });
+
+    for (const team of TEAM_ORDER) {
+      const cx = LANE_X[team];
+      const matA = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_A[team], roughness: 0.88, flatShading: true });
+      const matB = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_B[team], roughness: 0.9, flatShading: true });
+      const curbHex = new THREE.Color(TEAM_META[team].color);
+      const curbMat = new THREE.MeshStandardMaterial({
+        color: curbHex,
+        emissive: curbHex,
+        emissiveIntensity: 1.35,
+        roughness: 0.3,
+        flatShading: true,
+      });
+
+      for (let i = 0; i < PLANK_COUNT; i += 1) {
+        const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? matA : matB);
+        plank.position.set(cx, -0.08, TRACK_MAX_Z - i * PLANK_SPACING);
+        this.scene.add(plank);
+        this.planks.push(plank);
+      }
+
+      for (const rx of [-1.35, 1.35]) {
+        const rail = new THREE.Mesh(railGeo, railMat);
+        rail.position.set(cx + rx, 0.04, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
+        this.scene.add(rail);
+      }
+      for (const ox of [-LANE_WIDTH / 2 - 0.08, LANE_WIDTH / 2 + 0.08]) {
+        const curb = new THREE.Mesh(curbGeo, curbMat);
+        curb.position.set(cx + ox, 0.1, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
+        this.scene.add(curb);
+      }
+    }
+  }
+
+  private buildLanternsAndTents(): void {
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x261f33, metalness: 0.6, roughness: 0.5, flatShading: true });
+    const glowMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
+
+    for (let i = 0; i < 6; i += 1) {
+      for (const x of [-11.8, 11.8]) {
+        const g = new THREE.Group();
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 4.4, 5), postMat);
+        pole.position.y = 2.2;
+        g.add(pole);
+        const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), glowMat);
+        lamp.position.set(x < 0 ? 0.5 : -0.5, 4.0, 0);
+        g.add(lamp);
+        g.position.set(x, 0, TRACK_MAX_Z - 6 - i * 11);
+        this.scene.add(g);
+        this.lanternPosts.push(g);
+      }
+    }
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x261342, roughness: 0.85, flatShading: true });
+    const roofA = new THREE.MeshStandardMaterial({ color: 0x5b21b6, roughness: 0.72, flatShading: true });
+    const roofB = new THREE.MeshStandardMaterial({ color: 0x991b3b, roughness: 0.72, flatShading: true });
+    const trimMat = new THREE.MeshBasicMaterial({ color: 0xf4c44e });
+
+    for (let i = 0; i < 5; i += 1) {
+      for (const side of [-1, 1]) {
+        const g = new THREE.Group();
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 4.2, 7), bodyMat);
+        base.position.y = 2.1;
+        g.add(base);
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(4.2, 5.2, 7), (i + (side > 0 ? 1 : 0)) % 2 === 0 ? roofA : roofB);
+        roof.position.y = 6.6;
+        g.add(roof);
+        const flag = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), trimMat);
+        flag.position.y = 9.4;
+        g.add(flag);
+        g.position.set(side * 16.5, -0.5, -4 - i * 12);
+        this.scene.add(g);
+      }
+    }
+  }
+
+  private buildSidelineGhosts(): void {
+    const spots: Array<[number, number, number]> = [
+      [-12.2, 5.0, -4],
+      [-12.6, 6.2, -16],
+      [12.4, 5.2, -6],
+      [12.8, 6.4, -18],
+    ];
+    for (const [x, y, z] of spots) {
+      const ghost = this.assets.buildSpectralGhost();
+      ghost.position.set(x, y, z);
+      ghost.visible = false;
+      this.scene.add(ghost);
+      this.sidelineGhosts.push(ghost);
+    }
+  }
+
+  setFrame(frame: ProjectorFrameMsg): void {
+    this.prevFrame = this.currFrame;
+    this.currFrame = frame;
+    if (frame.phase === 'lobby') {
+      this.clearFx();
+    }
+  }
+
+  triggerElimination(playerId: string, name: string, teamIdx: number): void {
+    const entry = this.runnerPool.get(playerId);
+    const x = entry ? entry.rig.root.position.x : LANE_X[TEAM_ORDER[teamIdx] ?? 'blue'];
+    const z = entry ? entry.rig.root.position.z : 0;
+    const teamColor = TEAM_META[TEAM_ORDER[teamIdx] ?? 'blue'].color;
+    this.spawnBurst(x, 1.5, z, teamColor, 14);
+    if (!this.currFrame?.reduceMotion) {
+      this.shakeUntilPerf = performance.now() + 260;
+    }
+    if (this.risingGhosts.length < 16) {
+      const mesh = this.assets.buildSpectralGhost();
+      mesh.scale.setScalar(0.62);
+      mesh.position.set(x, 1.2, z);
+      this.fxLayer.add(mesh);
+      const labelEl = document.createElement('div');
+      labelEl.className = 'proj-ghost-rise';
+      labelEl.textContent = `👻 ${name}`;
+      this.labelsLayer.appendChild(labelEl);
+      this.risingGhosts.push({ mesh, life: 1, labelEl });
+    }
+  }
+
+  triggerBurstOnLane(lane: TeamId, colorHex: string, count = 22): void {
+    this.spawnBurst(LANE_X[lane], 2.0, -3.5, colorHex, count);
+    if (!this.currFrame?.reduceMotion) {
+      this.shakeUntilPerf = performance.now() + 300;
+    }
+  }
+
+  private spawnBurst(x: number, y: number, z: number, colorHex: string, count: number): void {
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+    for (let i = 0; i < count && this.particles.length < 120; i += 1) {
+      const m = new THREE.Mesh(this.particleGeo, mat);
+      m.position.set(x, y, z);
+      this.fxLayer.add(m);
+      this.particles.push({
+        mesh: m,
+        vx: (Math.random() - 0.5) * 9,
+        vy: 3 + Math.random() * 6,
+        vz: (Math.random() - 0.5) * 9,
+        life: 1,
+      });
+    }
+  }
+
+  private clearFx(): void {
+    for (const rg of this.risingGhosts) {
+      this.fxLayer.remove(rg.mesh);
+      rg.labelEl.remove();
+    }
+    this.risingGhosts.length = 0;
+  }
+
+  start(): void {
+    if (this.rafId !== null) return;
+    this.lastFramePerf = performance.now();
+    const loop = (now: number) => {
+      this.renderFrame(now);
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  stop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private resizeIfNeeded(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = Math.max(320, Math.floor(rect.width));
+    const cssH = Math.max(200, Math.floor(rect.height));
+    if (cssW === this.lastCssW && cssH === this.lastCssH) return;
+    this.lastCssW = cssW;
+    this.lastCssH = cssH;
+    this.renderer.setSize(cssW, cssH, false);
+    this.camera.aspect = cssW / cssH;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private syncRunners(frame: ProjectorFrameMsg, paused: boolean): void {
+    const livingByTeam: Record<TeamId, ProjectorFrameMsg['pack']> = { red: [], blue: [], green: [] };
+    const seen = new Set<string>();
+
+    for (const tuple of frame.pack) {
+      if (tuple[4] === 1) {
+        livingByTeam[TEAM_ORDER[tuple[2]]!].push(tuple);
+      }
+    }
+
+    const activeList: Array<{ entry: RunnerPoolEntry; px: number; py: number; headY: number }> = [];
+    for (const team of TEAM_ORDER) {
+      const list = livingByTeam[team];
+      const count = list.length;
+      const scale = count <= 4 ? 0.92 : count <= 10 ? 0.8 : count <= 20 ? 0.68 : 0.56;
+      const laneX = LANE_X[team];
+
+      list.forEach((tuple, idx) => {
+        const [id, name, , hearts, , stateIdx, laneSlot, distDelta] = tuple;
+        seen.add(id);
+        let entry = this.runnerPool.get(id);
+        if (!entry || entry.team !== team) {
+          if (entry) {
+            this.runnerLayer.remove(entry.rig.root, entry.shadow);
+            entry.labelEl.remove();
+          }
+          const rig = this.assets.buildRunner(team);
+          const shadow = this.assets.buildShadow();
+          this.runnerLayer.add(rig.root, shadow);
+          const labelEl = document.createElement('div');
+          labelEl.className = `proj-runner-pill team-${team}`;
+          const nameEl = document.createElement('span');
+          const heartsEl = document.createElement('span');
+          heartsEl.className = 'prp-hearts';
+          labelEl.append(nameEl, heartsEl);
+          this.labelsLayer.appendChild(labelEl);
+          entry = { rig, shadow, team, labelEl, nameEl, heartsEl };
+          this.runnerPool.set(id, entry);
+        }
+
+        const row = Math.floor(idx / 3);
+        const x = laneX + laneSlot * 2.05;
+        const z = Math.max(-14, Math.min(7.5, row * 2.1 - distDelta * 0.22 - 1.5));
+        entry.rig.root.visible = true;
+        entry.rig.root.scale.setScalar(scale);
+        entry.rig.root.position.set(x, 0, z);
+        entry.shadow.visible = true;
+        entry.shadow.scale.setScalar(scale);
+        entry.shadow.position.set(x, 0.04, z);
+        animateProjectorRunner(entry.rig, runnerStateToAction(stateIdx), this.animTimeSec + idx * 0.35, paused);
+
+        entry.nameEl.textContent = name;
+        entry.heartsEl.textContent = hearts > 0 && hearts <= 3 ? '♥'.repeat(hearts) : '';
+        entry.labelEl.style.display = 'flex';
+        activeList.push({ entry, px: x, py: z, headY: 2.35 * scale + (runnerStateToAction(stateIdx) === 'jump' ? 1.1 : 0) });
+      });
+    }
+
+    for (const [id, entry] of this.runnerPool.entries()) {
+      if (!seen.has(id)) {
+        this.runnerLayer.remove(entry.rig.root, entry.shadow);
+        entry.labelEl.remove();
+        this.runnerPool.delete(id);
+      }
+    }
+
+    // Update camera matrices before projecting labels
+    this.camera.updateMatrixWorld();
+    const w = this.lastCssW || this.canvas.clientWidth;
+    const h = this.lastCssH || this.canvas.clientHeight;
+    const pending: Array<{ entry: RunnerPoolEntry; x: number; y: number }> = [];
+    for (const item of activeList) {
+      this.projVec.set(item.px, item.headY, item.py);
+      this.projVec.project(this.camera);
+      if (this.projVec.z > 1) {
+        item.entry.labelEl.style.display = 'none';
+        continue;
+      }
+      pending.push({
+        entry: item.entry,
+        x: Math.max(46, Math.min(w - 46, (this.projVec.x * 0.5 + 0.5) * w)),
+        y: Math.max(106, Math.min(h - 70, (-this.projVec.y * 0.5 + 0.5) * h)),
+      });
+    }
+
+    // Front-to-back vertical collision push so dense packs stay legible
+    pending.sort((a, b) => b.y - a.y);
+    const placed: Array<{ x: number; y: number }> = [];
+    for (const p of pending) {
+      let y = p.y;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const hit = placed.find((b) => Math.abs(b.x - p.x) < 120 && Math.abs(b.y - y) < 22);
+        if (!hit) break;
+        y = hit.y - 23;
+      }
+      y = Math.max(96, y);
+      placed.push({ x: p.x, y });
+      p.entry.labelEl.style.left = `${p.x.toFixed(1)}px`;
+      p.entry.labelEl.style.top = `${y.toFixed(1)}px`;
+    }
+  }
+
+  private syncObstaclesAndHazards(frame: ProjectorFrameMsg, spinPhase: number): void {
+    const seenObs = new Set<string>();
+    for (const obs of frame.obstacles) {
+      const key = `${obs.id}:${obs.kind}`;
+      seenObs.add(key);
+      let entry = this.obstaclePool.get(key);
+      if (!entry || entry.kind !== obs.kind) {
+        if (entry) this.obstacleLayer.remove(entry.group);
+        const group = this.assets.buildObstacle(obs.kind);
+        entry = { group, kind: obs.kind };
+        this.obstaclePool.set(key, entry);
+        this.obstacleLayer.add(group);
+      }
+      const prevObs = this.prevFrame?.obstacles.find((o) => o.id === obs.id);
+      const prog = prevObs ? prevObs.progress * 0.35 + obs.progress * 0.65 : obs.progress;
+      const z = -prog * Z_PER_BEAT - 2.0;
+      entry.group.visible = z >= TRACK_MIN_Z + 2 && z <= 10;
+      entry.group.position.set(LANE_X[obs.team], 0, z);
+      if (entry.group.userData.spin) {
+        entry.group.children.forEach((c, i) => {
+          c.rotation.z = spinPhase * 2.5 + i * 0.7;
+        });
+      }
+    }
+    for (const [key, entry] of this.obstaclePool.entries()) {
+      if (!seenObs.has(key)) {
+        this.obstacleLayer.remove(entry.group);
+        this.obstaclePool.delete(key);
+      }
+    }
+
+    const seenHaz = new Set<string>();
+    for (const haz of frame.hauntHazards) {
+      seenHaz.add(haz.id);
+      let entry = this.hazardPool.get(haz.id);
+      if (!entry || entry.kind !== haz.hazard) {
+        if (entry) this.hazardLayer.remove(entry.group);
+        const group = this.assets.buildHazard(haz.hazard);
+        const halo = new THREE.Mesh(
+          new THREE.RingGeometry(1.4, 2.05, 20),
+          new THREE.MeshBasicMaterial({
+            color: haz.isCombo ? 0xff4d5a : 0x67e8f9,
+            transparent: true,
+            opacity: 0.75,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        halo.rotation.x = -Math.PI / 2;
+        halo.position.y = 0.08;
+        halo.userData.pulseHalo = true;
+        group.add(halo);
+        entry = { group, kind: haz.hazard };
+        this.hazardPool.set(haz.id, entry);
+        this.hazardLayer.add(group);
+      }
+      const z = haz.telegraphRemainingMs > 0 ? -12.5 : -5.5;
+      entry.group.visible = true;
+      entry.group.position.set(LANE_X[haz.lane], 0, z);
+      entry.group.traverse((c) => {
+        if (c.userData.spinZ) c.rotation.z = spinPhase * 3.4;
+        if (c.userData.pulseHalo) {
+          const s = 0.94 + Math.sin(spinPhase * 7) * 0.14;
+          c.scale.set(s, s, 1);
+        }
+      });
+    }
+    for (const [id, entry] of this.hazardPool.entries()) {
+      if (!seenHaz.has(id)) {
+        this.hazardLayer.remove(entry.group);
+        this.hazardPool.delete(id);
+      }
+    }
+  }
+
+  private renderFrame(nowPerf: number): void {
+    this.resizeIfNeeded();
+    const dtSec = Math.min(0.05, Math.max(0.001, (nowPerf - this.lastFramePerf) / 1000));
+    this.lastFramePerf = nowPerf;
+
+    const frame = this.currFrame;
+    const paused = !frame || frame.phase === 'lobby' || frame.phase === 'epilogue' || frame.paused;
+    if (!paused) {
+      this.animTimeSec += dtSec;
+      this.scrollDistance += dtSec * (Z_PER_BEAT / 1.2);
+    }
+
+    // Wrap boardwalk planks
+    const plankWrapSpan = PLANK_COUNT * PLANK_SPACING;
+    const plankOff = this.scrollDistance % plankWrapSpan;
+    for (let i = 0; i < this.planks.length; i += 1) {
+      const idx = i % PLANK_COUNT;
+      let z = TRACK_MAX_Z - idx * PLANK_SPACING + plankOff;
+      while (z > TRACK_MAX_Z) z -= plankWrapSpan;
+      this.planks[i]!.position.z = z;
+    }
+
+    // Wrap lanterns
+    const lanternSpan = 6 * 11;
+    const lanternOff = this.scrollDistance % lanternSpan;
+    for (let i = 0; i < this.lanternPosts.length; i += 1) {
+      const pairIdx = Math.floor(i / 2);
+      let z = TRACK_MAX_Z - 6 - pairIdx * 11 + lanternOff;
+      while (z > TRACK_MAX_Z + 2) z -= lanternSpan;
+      this.lanternPosts[i]!.position.z = z;
+    }
+
+    // Rotate Ferris wheel
+    const rotor = this.ferrisWheel.getObjectByName('wheelRotor');
+    if (rotor) rotor.rotation.z = frame?.reduceMotion ? 0.2 : nowPerf * 0.00018;
+
+    // Sideline hovering spectral ghosts
+    if (frame) {
+      const totalGhosts =
+        frame.teams.red.ghostCount + frame.teams.blue.ghostCount + frame.teams.green.ghostCount;
+      const showCount = Math.min(this.sidelineGhosts.length, totalGhosts > 0 ? Math.max(1, Math.ceil(totalGhosts / 3)) : 0);
+      this.sidelineGhosts.forEach((g, idx) => {
+        g.visible = idx < showCount;
+        if (g.visible) {
+          g.position.y = 5.0 + (idx % 2) * 1.1 + (frame.reduceMotion ? 0 : Math.sin(nowPerf * 0.003 + idx * 1.6) * 0.65);
+        }
+      });
+
+      this.syncRunners(frame, paused);
+      this.syncObstaclesAndHazards(frame, this.animTimeSec);
+    }
+
+    // Shake on elimination / combo
+    let sx = 0;
+    let sy = 0;
+    if (nowPerf < this.shakeUntilPerf && !frame?.reduceMotion) {
+      const ratio = (this.shakeUntilPerf - nowPerf) / 260;
+      sx = (Math.random() - 0.5) * 0.55 * ratio;
+      sy = (Math.random() - 0.5) * 0.4 * ratio;
+    }
+    this.camera.position.set(-2.6 + sx, 10.6 + sy, 22.8);
+    this.camera.lookAt(-2.6, 1.35, -13);
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Update particles & rising elimination ghosts
+    for (let i = this.particles.length - 1; i >= 0; i -= 1) {
+      const p = this.particles[i]!;
+      p.mesh.position.x += p.vx * dtSec;
+      p.mesh.position.y += p.vy * dtSec;
+      p.mesh.position.z += p.vz * dtSec;
+      p.vy -= 14 * dtSec;
+      p.life -= dtSec * 1.4;
+      p.mesh.scale.setScalar(Math.max(0.01, p.life));
+      if (p.life <= 0) {
+        this.fxLayer.remove(p.mesh);
+        this.particles.splice(i, 1);
+      }
+    }
+
+    const w = this.lastCssW || this.canvas.clientWidth;
+    const h = this.lastCssH || this.canvas.clientHeight;
+    for (let i = this.risingGhosts.length - 1; i >= 0; i -= 1) {
+      const rg = this.risingGhosts[i]!;
+      rg.mesh.position.y += 4.2 * dtSec;
+      rg.life -= dtSec * 0.72;
+      rg.mesh.scale.setScalar(0.62 * Math.max(0.01, rg.life));
+      this.projVec.copy(rg.mesh.position);
+      this.projVec.y += 1.8;
+      this.projVec.project(this.camera);
+      rg.labelEl.style.left = `${((this.projVec.x * 0.5 + 0.5) * w).toFixed(1)}px`;
+      rg.labelEl.style.top = `${((-this.projVec.y * 0.5 + 0.5) * h).toFixed(1)}px`;
+      rg.labelEl.style.opacity = String(Math.max(0, rg.life));
+      if (rg.life <= 0) {
+        this.fxLayer.remove(rg.mesh);
+        rg.labelEl.remove();
+        this.risingGhosts.splice(i, 1);
+      }
+    }
+  }
+}
