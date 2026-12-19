@@ -3,8 +3,8 @@
  * Every designer-tunable number lives here with a short rationale.
  */
 
-/** Duration of one action/obstacle beat in milliseconds (snappy 3-min pitch pacing). */
-export const BEAT_MS = 850;
+/** Duration of one action/obstacle beat in milliseconds (~30% slower for fair reaction + Ghost hunting). */
+export const BEAT_MS = 1080;
 
 /** Server simulation tick frequency in Hz. */
 export const TICK_HZ = 20;
@@ -31,13 +31,13 @@ export const DASH_CHARGES_MAX = 3;
 export const DASH_REGEN_BEATS = 8;
 
 /** Act I ("Warmup") duration in seconds. */
-export const ACT_I_DURATION_S = 30;
+export const ACT_I_DURATION_S = 35;
 
 /** Act II ("Speed Ramp") duration in seconds. */
-export const ACT_II_DURATION_S = 45;
+export const ACT_II_DURATION_S = 50;
 
 /** Act III ("Sudden Death") duration in seconds. */
-export const ACT_III_DURATION_S = 30;
+export const ACT_III_DURATION_S = 35;
 
 /** Maximum Spook Energy a Ghost player can store. */
 export const SPOOK_MAX = 100;
@@ -52,7 +52,7 @@ export const SPOOK_REGEN_PER_S = 16;
 export const SPOOK_ACT3_MULTIPLIER = 1.75;
 
 /** Fair telegraph warning duration before a Ghost hazard goes live, in milliseconds. */
-export const HAUNT_TELEGRAPH_MS = 650;
+export const HAUNT_TELEGRAPH_MS = 800;
 
 /** Spook Energy cost per Ghost hazard type. */
 export const HAUNT_COSTS = {
@@ -105,9 +105,9 @@ export const MAX_HAUNTS_PER_S = 3;
 
 /** Runner speed progression curve across beats. */
 export const SPEED_CURVE = {
-  base: 1.15,
-  perBeat: 0.016,
-  max: 2.65,
+  base: 1.0,
+  perBeat: 0.011,
+  max: 2.15,
 } as const;
 
 /** Survival bonus awarded per beat while a player is alive. */
@@ -120,7 +120,7 @@ export const DODGE_BONUS = 15;
 export const COIN_BONUS = 25;
 
 /** Probability an obstacle spawns on a given lane/beat. */
-export const OBSTACLE_SPAWN_RATE = 0.64;
+export const OBSTACLE_SPAWN_RATE = 0.46;
 
 /** Share of spawned road beats that are coin lines instead of hazards. */
 export const COIN_LINE_SHARE = 0.26;

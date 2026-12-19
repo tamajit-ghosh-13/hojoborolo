@@ -37,7 +37,7 @@ const LANTERN_SPACING = 9.5;
 const LANTERN_PAIRS = 7;
 const TENT_SPACING = 14;
 const TENT_PAIRS = 5;
-const Z_PER_SEC_BASE = 18.5;
+const Z_PER_SEC_BASE = 13.5;
 
 const TEAM_PLANK_TINT: Record<TeamId, number> = {
   red: 0x5c2f3b,
@@ -609,7 +609,7 @@ export class RunnerScene3D implements RunnerRenderer {
 
   private getZPerSec(): number {
     const beat = this.state?.beat ?? 0;
-    return Z_PER_SEC_BASE + Math.min(11.5, beat * 0.14);
+    return Z_PER_SEC_BASE + Math.min(7.5, beat * 0.09);
   }
 
   private syncObstacles(elapsedSinceSnapMs: number, spinPhase: number): void {

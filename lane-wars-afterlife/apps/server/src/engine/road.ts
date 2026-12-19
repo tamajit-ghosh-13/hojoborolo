@@ -28,8 +28,8 @@ export function getObstacleAtBeat(seed: number, team: TeamId, beat: number): Obs
   const rand = mulberry32(hashSeed(seed, teamIdx + 1, beat));
   const spawnRoll = rand();
 
-  // Ramp density noticeably across the 3 acts while keeping brief breathers.
-  const ramp = Math.min(0.18, beat * 0.0022);
+  // Ramp density moderately across the 3 acts so Ghost hunting has room to breathe.
+  const ramp = Math.min(0.12, beat * 0.0014);
   if (spawnRoll >= OBSTACLE_SPAWN_RATE + ramp) {
     return null;
   }
