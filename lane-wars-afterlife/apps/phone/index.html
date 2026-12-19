@@ -62,28 +62,36 @@
           <span id="dash-label" class="dash-pill">Dash: 2</span>
         </div>
 
-        <div id="runner-stage" class="runner-stage" aria-label="First-person runner view">
+        <div id="runner-stage" class="runner-stage" aria-label="Ocean surf lane view">
           <canvas id="runner-canvas"></canvas>
-          <div id="swipe-hint" class="swipe-hint">Swipe ↑ Jump • ↓ Slide • → Dash</div>
+          <div id="surf-quip-bubble" class="surf-quip-bubble hidden"></div>
+          <div id="swipe-hint" class="swipe-hint">Swipe ↑ Ollie • ↓ Duck • → Boost</div>
+        </div>
+
+        <div class="gesture-bar" id="gesture-bar" aria-label="Funny surf gestures">
+          <button type="button" class="gesture-btn" data-gesture="shaka">🤙 Shaka</button>
+          <button type="button" class="gesture-btn" data-gesture="quack">🦆 Quack</button>
+          <button type="button" class="gesture-btn" data-gesture="salsa">💃 Salsa</button>
+          <button type="button" class="gesture-btn" data-gesture="derp">🤡 Derp</button>
         </div>
 
         <div class="controls-dock">
           <div class="action-grid">
             <button type="button" class="act-btn" data-action="jump">
               <span class="act-icon">▲</span>
-              <span class="act-name">JUMP</span>
+              <span class="act-name">OLLIE</span>
             </button>
             <button type="button" class="act-btn" data-action="slide">
               <span class="act-icon">▼</span>
-              <span class="act-name">SLIDE</span>
+              <span class="act-name">DUCK</span>
             </button>
             <button type="button" class="act-btn" data-action="dash">
               <span class="act-icon">⚡</span>
-              <span class="act-name">DASH</span>
+              <span class="act-name">BOOST</span>
             </button>
             <button type="button" class="act-btn act-collect" data-action="collect">
-              <span class="act-icon">◆</span>
-              <span class="act-name">COINS</span>
+              <span class="act-icon">🐚</span>
+              <span class="act-name">PEARLS</span>
             </button>
           </div>
         </div>
@@ -142,12 +150,12 @@
             </div>
           </div>
           <div class="hazard-grid" id="ghost-hazards">
-            <button type="button" class="haz-btn" data-hazard="banana">🍌 Banana <span>12 • Setup</span></button>
-            <button type="button" class="haz-btn" data-hazard="pothole">🕳 Pothole <span>16 • -1 Dash</span></button>
-            <button type="button" class="haz-btn" data-hazard="fake_coin">🪙 Fake Coin <span>18 • Bait</span></button>
-            <button type="button" class="haz-btn" data-hazard="dhaka">🚧 Dhaka <span>20 • Slide</span></button>
-            <button type="button" class="haz-btn" data-hazard="jhumka">🎭 Jhumka <span>24 • Dizzy</span></button>
-            <button type="button" class="haz-btn" data-hazard="tram">🚋 Tram <span>38 • Lethal</span></button>
+            <button type="button" class="haz-btn" data-hazard="banana">🦀 Slip Crab <span>12 • Setup</span></button>
+            <button type="button" class="haz-btn" data-hazard="pothole">🌀 Whirlpool <span>16 • -1 Boost</span></button>
+            <button type="button" class="haz-btn" data-hazard="fake_coin">🫧 Fake Pearl <span>18 • Bait</span></button>
+            <button type="button" class="haz-btn" data-hazard="dhaka">🏄 Buoy Wall <span>20 • Duck</span></button>
+            <button type="button" class="haz-btn" data-hazard="jhumka">🪼 Dizzy Jelly <span>24 • Spin</span></button>
+            <button type="button" class="haz-btn" data-hazard="tram">🦈 Shark Wave <span>38 • Lethal</span></button>
           </div>
         </div>
       </section>

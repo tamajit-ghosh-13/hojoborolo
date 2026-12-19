@@ -36,15 +36,44 @@ const TRACK_SPAN = TRACK_MAX_Z - TRACK_MIN_Z;
 const Z_PER_BEAT = 11.5;
 
 const TEAM_PLANK_A: Record<TeamId, number> = {
-  red: 0x5c2b3a,
-  blue: 0x263864,
-  green: 0x214c42,
+  red: 0x0e9bb0,
+  blue: 0x0284c7,
+  green: 0x0d9488,
 };
 const TEAM_PLANK_B: Record<TeamId, number> = {
-  red: 0x451e2b,
-  blue: 0x1b294a,
-  green: 0x163830,
+  red: 0x0b7f96,
+  blue: 0x0369a1,
+  green: 0x0f766e,
 };
+
+function makeProjSurfboard(team: TeamId): THREE.Group {
+  const g = new THREE.Group();
+  const deckMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(TEAM_META[team].color),
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfff8dc, roughness: 0.3, flatShading: true });
+  const foamMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.11, 2.35), deckMat);
+  deck.position.set(0, 0.08, 0.02);
+  g.add(deck);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.52, 0.95, 4), deckMat);
+  nose.rotation.set(-Math.PI / 2 - 0.18, Math.PI / 4, 0);
+  nose.scale.set(1.25, 1.0, 0.22);
+  nose.position.set(0, 0.15, -1.35);
+  g.add(nose);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.125, 2.2), stripeMat);
+  stripe.position.set(0, 0.085, -0.02);
+  g.add(stripe);
+  for (const s of [-1, 1] as const) {
+    const wake = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.04, 1.85), foamMat);
+    wake.position.set(s * 0.56, 0.04, 1.5);
+    wake.rotation.y = s * -0.24;
+    g.add(wake);
+  }
+  return g;
+}
 
 function makeRadialGlowTexture(innerRgba: string, midRgba: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -68,11 +97,12 @@ function makeSkyTexture(): THREE.CanvasTexture {
   c.height = 256;
   const ctx = c.getContext('2d')!;
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, '#090517');
-  grad.addColorStop(0.32, '#1e0f40');
-  grad.addColorStop(0.64, '#3d1c6b');
-  grad.addColorStop(0.86, '#231144');
-  grad.addColorStop(1.0, '#100822');
+  grad.addColorStop(0.0, '#0c4a6e');
+  grad.addColorStop(0.28, '#0284c7');
+  grad.addColorStop(0.55, '#38bdf8');
+  grad.addColorStop(0.76, '#fde68a');
+  grad.addColorStop(0.89, '#fb923c');
+  grad.addColorStop(1.0, '#0e7490');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 4, 256);
   const tex = new THREE.CanvasTexture(c);
@@ -171,7 +201,7 @@ export class ProjectorScene3D {
 
     this.scene = new THREE.Scene();
     this.scene.background = makeSkyTexture();
-    this.scene.fog = new THREE.FogExp2(0x1b0e36, 0.0115);
+    this.scene.fog = new THREE.FogExp2(0x38bdf8, 0.0085);
 
     // Slight left offset shifts the 3 lanes cleanly right of the left-rail survival cards
     this.camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.5, 160);
@@ -179,9 +209,9 @@ export class ProjectorScene3D {
     this.camera.lookAt(-2.6, 1.35, -13);
     this.scene.add(this.camera);
 
-    // Lighting
-    this.scene.add(new THREE.HemisphereLight(0xb8a3ff, 0x2c174d, 1.15));
-    const keyLight = new THREE.DirectionalLight(0xffe4b5, 1.45);
+    // Bright sunny tropical ocean lighting
+    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0284c7, 1.35));
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.55);
     keyLight.position.set(12, 22, 18);
     this.scene.add(keyLight);
     const rimLight = new THREE.DirectionalLight(0x67e8f9, 0.72);
@@ -202,48 +232,48 @@ export class ProjectorScene3D {
   }
 
   private buildSkyAndStars(): void {
-    const moon = new THREE.Mesh(
-      new THREE.CircleGeometry(4.6, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfef3c7, fog: false }),
+    // Big cheerful golden sun
+    const sun = new THREE.Mesh(
+      new THREE.CircleGeometry(6.4, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false }),
     );
-    moon.position.set(-25.5, 17.5, -68);
-    this.scene.add(moon);
+    sun.position.set(-24, 15.5, -68);
+    this.scene.add(sun);
 
-    const moonHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(22, 22),
+    const sunHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(30, 30),
       new THREE.MeshBasicMaterial({
-        map: makeRadialGlowTexture('rgba(253, 230, 138, 0.42)', 'rgba(253, 230, 138, 0.1)'),
+        map: makeRadialGlowTexture('rgba(253, 224, 71, 0.5)', 'rgba(251, 146, 60, 0.16)'),
         transparent: true,
         depthWrite: false,
         fog: false,
       }),
     );
-    moonHalo.position.set(-25.5, 17.5, -69);
-    this.scene.add(moonHalo);
+    sunHalo.position.set(-24, 15.5, -69);
+    this.scene.add(sunHalo);
 
-    const horizonGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(110, 48),
-      new THREE.MeshBasicMaterial({
-        map: makeRadialGlowTexture('rgba(168, 85, 247, 0.34)', 'rgba(126, 34, 206, 0.12)'),
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    horizonGlow.position.set(-1, 8, -62);
-    this.scene.add(horizonGlow);
-
-    const starPositions: number[] = [];
-    for (let i = 0; i < 96; i += 1) {
-      starPositions.push(
-        Math.sin(i * 91.7) * 65,
-        12 + Math.abs(Math.cos(i * 47.3)) * 30,
-        -58 - (i % 10) * 3,
-      );
+    // Puffy low-poly tropical clouds
+    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xfffdf5, transparent: true, opacity: 0.9, fog: false });
+    for (const [cx, cy, cz, cs] of [
+      [-10, 19, -56, 1.5],
+      [8, 22, -60, 1.7],
+      [24, 17, -54, 1.3],
+      [-30, 13, -50, 1.1],
+    ] as const) {
+      const cloud = new THREE.Group();
+      for (const [px, py, pz, r] of [
+        [0, 0, 0, 2.2],
+        [-1.8, -0.3, 0.2, 1.5],
+        [1.9, -0.25, -0.1, 1.6],
+      ] as const) {
+        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), cloudMat);
+        m.position.set(px, py, pz);
+        cloud.add(m);
+      }
+      cloud.position.set(cx, cy, cz);
+      cloud.scale.setScalar(cs);
+      this.scene.add(cloud);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
-    this.scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xfef3c7, size: 0.55, fog: false })));
   }
 
   private buildFerrisWheel(): THREE.Group {
@@ -277,89 +307,105 @@ export class ProjectorScene3D {
   }
 
   private buildThreeLanes(): void {
-    const abyss = new THREE.Mesh(
-      new THREE.PlaneGeometry(180, 140),
-      new THREE.MeshBasicMaterial({ color: 0x0d061c }),
+    const oceanBase = new THREE.Mesh(
+      new THREE.PlaneGeometry(220, 160),
+      new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.25, metalness: 0.12 }),
     );
-    abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(0, -0.65, -24);
-    this.scene.add(abyss);
+    oceanBase.rotation.x = -Math.PI / 2;
+    oceanBase.position.set(0, -0.22, -26);
+    this.scene.add(oceanBase);
 
-    const plankGeo = new THREE.BoxGeometry(LANE_WIDTH, 0.16, PLANK_SPACING - 0.14);
-    const railGeo = new THREE.BoxGeometry(0.12, 0.1, TRACK_SPAN + 6);
-    const curbGeo = new THREE.BoxGeometry(0.26, 0.26, TRACK_SPAN + 6);
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.3 });
+    const waveGeo = new THREE.BoxGeometry(LANE_WIDTH + 0.2, 0.16, PLANK_SPACING - 0.16);
+    const foamGeo = new THREE.BoxGeometry(LANE_WIDTH * 0.54, 0.19, 0.15);
+    const foamMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.65 });
+    const curbGeo = new THREE.BoxGeometry(0.28, 0.2, TRACK_SPAN + 6);
 
     for (const team of TEAM_ORDER) {
       const cx = LANE_X[team];
-      const matA = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_A[team], roughness: 0.88, flatShading: true });
-      const matB = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_B[team], roughness: 0.9, flatShading: true });
+      const matA = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_A[team], roughness: 0.35, flatShading: true });
+      const matB = new THREE.MeshStandardMaterial({ color: TEAM_PLANK_B[team], roughness: 0.38, flatShading: true });
       const curbHex = new THREE.Color(TEAM_META[team].color);
       const curbMat = new THREE.MeshStandardMaterial({
         color: curbHex,
         emissive: curbHex,
-        emissiveIntensity: 1.35,
+        emissiveIntensity: 1.2,
         roughness: 0.3,
         flatShading: true,
       });
 
       for (let i = 0; i < PLANK_COUNT; i += 1) {
-        const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? matA : matB);
-        plank.position.set(cx, -0.08, TRACK_MAX_Z - i * PLANK_SPACING);
-        this.scene.add(plank);
-        this.planks.push(plank);
+        const wave = new THREE.Mesh(waveGeo, i % 2 === 0 ? matA : matB);
+        wave.position.set(cx, -0.06, TRACK_MAX_Z - i * PLANK_SPACING);
+        if (i % 3 === 0) {
+          const crest = new THREE.Mesh(foamGeo, foamMat);
+          crest.position.set(i % 6 === 0 ? -0.6 : 0.6, 0.02, -0.2);
+          wave.add(crest);
+        }
+        this.scene.add(wave);
+        this.planks.push(wave);
       }
-
-      for (const rx of [-1.35, 1.35]) {
-        const rail = new THREE.Mesh(railGeo, railMat);
-        rail.position.set(cx + rx, 0.04, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-        this.scene.add(rail);
-      }
-      for (const ox of [-LANE_WIDTH / 2 - 0.08, LANE_WIDTH / 2 + 0.08]) {
-        const curb = new THREE.Mesh(curbGeo, curbMat);
-        curb.position.set(cx + ox, 0.1, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-        this.scene.add(curb);
+      for (const ox of [-LANE_WIDTH / 2 - 0.12, LANE_WIDTH / 2 + 0.12]) {
+        const rope = new THREE.Mesh(curbGeo, curbMat);
+        rope.position.set(cx + ox, 0.08, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
+        this.scene.add(rope);
       }
     }
   }
 
   private buildLanternsAndTents(): void {
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x261f33, metalness: 0.6, roughness: 0.5, flatShading: true });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.4, flatShading: true });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xfff8e7, roughness: 0.45, flatShading: true });
+    const beaconMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
 
     for (let i = 0; i < 6; i += 1) {
       for (const x of [-11.8, 11.8]) {
         const g = new THREE.Group();
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 4.4, 5), postMat);
-        pole.position.y = 2.2;
-        g.add(pole);
-        const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), glowMat);
-        lamp.position.set(x < 0 ? 0.5 : -0.5, 4.0, 0);
-        g.add(lamp);
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.68, 0.7, 7), redMat);
+        base.position.y = 0.25;
+        g.add(base);
+        const mid = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.48, 0.45, 7), whiteMat);
+        mid.position.y = 0.8;
+        g.add(mid);
+        const top = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.75, 6), redMat);
+        top.position.y = 1.35;
+        g.add(top);
+        const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), beaconMat);
+        beacon.position.y = 1.9;
+        g.add(beacon);
         g.position.set(x, 0, TRACK_MAX_Z - 6 - i * 11);
         this.scene.add(g);
         this.lanternPosts.push(g);
       }
     }
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x261342, roughness: 0.85, flatShading: true });
-    const roofA = new THREE.MeshStandardMaterial({ color: 0x5b21b6, roughness: 0.72, flatShading: true });
-    const roofB = new THREE.MeshStandardMaterial({ color: 0x991b3b, roughness: 0.72, flatShading: true });
-    const trimMat = new THREE.MeshBasicMaterial({ color: 0xf4c44e });
+    const sandMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.9, flatShading: true });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.85, flatShading: true });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.6, flatShading: true });
+    const duckMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3, flatShading: true });
 
     for (let i = 0; i < 5; i += 1) {
       for (const side of [-1, 1]) {
         const g = new THREE.Group();
-        const base = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 4.2, 7), bodyMat);
-        base.position.y = 2.1;
-        g.add(base);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(4.2, 5.2, 7), (i + (side > 0 ? 1 : 0)) % 2 === 0 ? roofA : roofB);
-        roof.position.y = 6.6;
-        g.add(roof);
-        const flag = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), trimMat);
-        flag.position.y = 9.4;
-        g.add(flag);
-        g.position.set(side * 16.5, -0.5, -4 - i * 12);
+        const sand = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.4, 1.4, 7), sandMat);
+        sand.position.y = 0.1;
+        g.add(sand);
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 5.2, 5), trunkMat);
+        trunk.position.set(0, 2.8, 0);
+        trunk.rotation.z = -side * 0.2;
+        g.add(trunk);
+        for (let f = 0; f < 5; f += 1) {
+          const a = (f / 5) * Math.PI * 2;
+          const frond = new THREE.Mesh(new THREE.ConeGeometry(0.65, 2.9, 4), leafMat);
+          frond.position.set(side * 0.55 + Math.cos(a) * 1.1, 5.2, Math.sin(a) * 1.1);
+          frond.rotation.set(Math.sin(a) * 0.95, 0, -Math.cos(a) * 0.95);
+          g.add(frond);
+        }
+        if (i % 2 === 0) {
+          const duck = new THREE.Mesh(new THREE.SphereGeometry(1.15, 8, 6), duckMat);
+          duck.position.set(-side * 1.7, 1.1, 1.3);
+          g.add(duck);
+        }
+        g.position.set(side * 16.5, -0.3, -4 - i * 12);
         this.scene.add(g);
       }
     }
@@ -521,12 +567,17 @@ export class ProjectorScene3D {
           }
           const gltf = cloneRunnerGltf(team);
           let rig: ProjectorRunnerRig | null = null;
-          let rootObj: THREE.Group;
+          const rootObj = new THREE.Group();
+          rootObj.add(makeProjSurfboard(team));
           if (gltf) {
-            rootObj = gltf;
+            gltf.position.y = 0.14;
+            gltf.rotation.y = 0.25;
+            rootObj.add(gltf);
           } else {
             rig = this.assets.buildRunner(team);
-            rootObj = rig.root;
+            rig.root.position.y = 0.14;
+            rig.root.rotation.y = 0.25;
+            rootObj.add(rig.root);
           }
           const shadow = this.assets.buildShadow();
           this.runnerLayer.add(rootObj, shadow);

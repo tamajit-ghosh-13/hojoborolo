@@ -16,6 +16,7 @@ import {
   type GhostSpectatorRenderer,
 } from './scene3d/ghostSpectatorScene3d.js';
 import { RunnerScene3D, type RunnerRenderer } from './scene3d/runnerScene3d.js';
+import type { SurfGesture } from './scene3d/surfProps.js';
 import { PlaySocketClient } from './wsClient.js';
 
 const STORAGE_KEY = 'lane_wars_pack_session_v2';
@@ -90,6 +91,8 @@ const runnerAlivePill = el<HTMLElement>('runner-alive-pill');
 const dashLabel = el<HTMLElement>('dash-label');
 const runnerStage = el<HTMLElement>('runner-stage');
 const runnerCanvasEl = el<HTMLCanvasElement>('runner-canvas');
+const surfQuipBubble = el<HTMLElement>('surf-quip-bubble');
+const gestureButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.gesture-btn'));
 const actionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.act-btn'));
 const ghostTeamBadge = el<HTMLElement>('ghost-team-badge');
 const ghostScore = el<HTMLElement>('ghost-score');
@@ -237,6 +240,34 @@ function renderTeamBadge(target: HTMLElement, team: TeamId): void {
   target.className = `team-badge team-${team}`;
 }
 
+let quipTimer: number | null = null;
+const GESTURE_QUIPS: Record<SurfGesture, string[]> = {
+  shaka: ['🤙 HANG TEN, BRO!', '🤙 NO WAVES, JUST VIBES!', '🤙 SURF’S UP, UNCLE!'],
+  quack: ['🦆 QUACK ATTACK!', '🦆 AM DUCK NOW!', '🦆 HONK IF U SURF!'],
+  salsa: ['💃 CHA-CHA-WAVE!', '💃 TIDE SALSA!', '💃 TOO SMOOTH!'],
+  derp: ['🤡 NO HANDS MOM!', '🤡 LOST MY FLIP-FLOP!', '🤡 IS THAT A SHARK?!'],
+};
+
+function showQuip(text: string): void {
+  surfQuipBubble.textContent = text;
+  surfQuipBubble.classList.remove('hidden');
+  if (quipTimer !== null) window.clearTimeout(quipTimer);
+  quipTimer = window.setTimeout(() => {
+    surfQuipBubble.classList.add('hidden');
+  }, 1150);
+}
+
+for (const btn of gestureButtons) {
+  btn.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    const g = (btn.dataset.gesture as SurfGesture) ?? 'shaka';
+    runnerCanvas.triggerGesture?.(g);
+    vibrate(18);
+    const list = GESTURE_QUIPS[g];
+    showQuip(list[Math.floor(Math.random() * list.length)]!);
+  });
+}
+
 function sendRunnerAction(action: ActionType): void {
   if (
     !latestSnap ||
@@ -345,8 +376,8 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
   ghostComboMeter.classList.toggle('hot', watchedCombo.count > 0);
   ghostComboLabel.textContent =
     watchedCombo.count > 0
-      ? `🔥 TRAM RUSH: ${watchedCombo.count} / ${watchedCombo.target} GHOSTS`
-      : `TRAM RUSH COMBO: 0 / ${watchedCombo.target}`;
+      ? `🌊 TSUNAMI RUSH: ${watchedCombo.count} / ${watchedCombo.target} PRANKSTERS`
+      : `TSUNAMI RUSH COMBO: 0 / ${watchedCombo.target}`;
   ghostComboTimer.textContent =
     watchedCombo.count > 0 && watchedCombo.remainingMs > 0
       ? `${(watchedCombo.remainingMs / 1000).toFixed(1)}s left!`

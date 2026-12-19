@@ -20,6 +20,14 @@ import {
   startPreloadGltfAssets,
 } from './gltfAssets.js';
 import { HazardMeshFactory } from './hazards.js';
+import {
+  TEAM_SEA_A,
+  TEAM_SEA_B,
+  buildPuffyCloud,
+  buildSeaBuoy,
+  buildSurfboard,
+  makeSunsetOceanSkyTexture,
+} from './surfProps.js';
 
 export interface GhostSpectatorState {
   lane: TeamId;
@@ -50,17 +58,8 @@ const Z_PER_SEC = 13.0;
 const LANTERN_SPACING = 9.5;
 const LANTERN_PAIRS = 7;
 
-const TEAM_PLANK_A: Record<TeamId, number> = {
-  red: 0x4b2434,
-  blue: 0x1f3159,
-  green: 0x1b423a,
-};
-
-const TEAM_PLANK_B: Record<TeamId, number> = {
-  red: 0x391926,
-  blue: 0x172442,
-  green: 0x14312b,
-};
+const TEAM_PLANK_A = TEAM_SEA_A;
+const TEAM_PLANK_B = TEAM_SEA_B;
 
 function disposeObjectTree(obj: THREE.Object3D): void {
   obj.traverse((child) => {
@@ -197,21 +196,21 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.background = makeSpectralSkyTexture();
-    this.scene.fog = new THREE.FogExp2(0x13163b, 0.016);
+    this.scene.background = makeSunsetOceanSkyTexture();
+    this.scene.fog = new THREE.FogExp2(0x38bdf8, 0.0115);
 
-    // Elevated spectral drone camera overlooking runners + upcoming hurdles
+    // Elevated sunny drone camera overlooking surfers + upcoming waves/buoys
     this.camera = new THREE.PerspectiveCamera(56, 1.0, 0.1, 140);
     this.camera.position.set(1.85, 7.6, 11.4);
     this.camera.lookAt(0, 1.0, -9.5);
     this.scene.add(this.camera);
 
-    // Spectral lighting: cool ectoplasmic hemi + warm carnival key + team glow
-    this.scene.add(new THREE.HemisphereLight(0x88f5ff, 0x1d1646, 1.15));
-    const keyLight = new THREE.DirectionalLight(0xffe7ba, 1.25);
+    // Bright tropical ocean lighting
+    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0284c7, 1.3));
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.45);
     keyLight.position.set(8, 16, 10);
     this.scene.add(keyLight);
-    const spectralRim = new THREE.DirectionalLight(0x67e8f9, 0.95);
+    const spectralRim = new THREE.DirectionalLight(0x67e8f9, 0.85);
     spectralRim.position.set(-7, 9, -12);
     this.scene.add(spectralRim);
 
@@ -328,67 +327,55 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
   }
 
   private buildTrack(): void {
-    const abyss = new THREE.Mesh(
-      new THREE.PlaneGeometry(140, 120),
-      new THREE.MeshBasicMaterial({ color: 0x070a1d }),
+    const oceanBase = new THREE.Mesh(
+      new THREE.PlaneGeometry(180, 150),
+      new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.25, metalness: 0.12 }),
     );
-    abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(0, -0.55, -24);
-    this.scene.add(abyss);
+    oceanBase.rotation.x = -Math.PI / 2;
+    oceanBase.position.set(0, -0.2, -26);
+    this.scene.add(oceanBase);
 
-    const plankGeo = new THREE.BoxGeometry(DECK_WIDTH, 0.14, PLANK_SPACING - 0.12);
+    const waveGeo = new THREE.BoxGeometry(DECK_WIDTH + 0.4, 0.16, PLANK_SPACING - 0.16);
+    const foamGeo = new THREE.BoxGeometry(DECK_WIDTH * 0.54, 0.19, 0.14);
+    const foamMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.65 });
     for (let i = 0; i < PLANK_COUNT; i += 1) {
-      const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? this.plankMatA : this.plankMatB);
-      plank.position.set(0, -0.07, TRACK_MAX_Z - i * PLANK_SPACING);
-      this.scene.add(plank);
-      this.planks.push(plank);
+      const wave = new THREE.Mesh(waveGeo, i % 2 === 0 ? this.plankMatA : this.plankMatB);
+      wave.position.set(0, -0.06, TRACK_MAX_Z - i * PLANK_SPACING);
+      if (i % 3 === 0) {
+        const crest = new THREE.Mesh(foamGeo, foamMat);
+        crest.position.set(i % 6 === 0 ? -0.6 : 0.6, 0.02, -0.2);
+        wave.add(crest);
+      }
+      this.scene.add(wave);
+      this.planks.push(wave);
     }
 
-    const railMat = new THREE.MeshStandardMaterial({
-      color: 0x67e8f9,
-      emissive: 0x0e7490,
-      emissiveIntensity: 0.4,
-      metalness: 0.8,
-      roughness: 0.35,
-      flatShading: true,
-    });
-    const railGeo = new THREE.BoxGeometry(0.12, 0.1, TRACK_SPAN + 6);
-    for (const rx of [-1.45, 1.45]) {
-      const rail = new THREE.Mesh(railGeo, railMat);
-      rail.position.set(rx, 0.04, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-      this.scene.add(rail);
-    }
-
-    const curbGeo = new THREE.BoxGeometry(0.28, 0.26, TRACK_SPAN + 6);
-    for (const cx of [-DECK_WIDTH / 2 - 0.08, DECK_WIDTH / 2 + 0.08]) {
+    const curbGeo = new THREE.BoxGeometry(0.28, 0.2, TRACK_SPAN + 6);
+    for (const cx of [-DECK_WIDTH / 2 - 0.1, DECK_WIDTH / 2 + 0.1]) {
       const curb = new THREE.Mesh(curbGeo, this.borderRailMat);
-      curb.position.set(cx, 0.1, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
+      curb.position.set(cx, 0.08, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
       this.scene.add(curb);
+    }
+
+    // Puffy white clouds in the sky
+    for (const [cx, cy, cz, cs] of [
+      [-14, 15, -52, 1.2],
+      [6, 18, -58, 1.4],
+      [18, 14, -48, 0.95],
+    ] as const) {
+      const cloud = buildPuffyCloud(cs);
+      cloud.position.set(cx, cy, cz);
+      this.scene.add(cloud);
     }
   }
 
   private buildLanterns(): void {
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x1e213d, metalness: 0.55, roughness: 0.5, flatShading: true });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
-
     for (let i = 0; i < LANTERN_PAIRS; i += 1) {
       for (const side of [-1, 1] as const) {
-        const g = new THREE.Group();
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 5), postMat);
-        pole.position.y = 1.9;
-        g.add(pole);
-
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.08), postMat);
-        arm.position.set(-side * 0.26, 3.65, 0);
-        g.add(arm);
-
-        const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), glowMat);
-        lamp.position.set(-side * 0.52, 3.4, 0);
-        g.add(lamp);
-
-        g.position.set(side * 3.75, 0, TRACK_MAX_Z - 4 - i * LANTERN_SPACING);
-        this.scene.add(g);
-        this.lanternPosts.push(g);
+        const buoy = buildSeaBuoy(side);
+        buoy.position.set(side * 3.85, 0, TRACK_MAX_Z - 4 - i * LANTERN_SPACING);
+        this.scene.add(buoy);
+        this.lanternPosts.push(buoy);
       }
     }
   }
@@ -444,16 +431,23 @@ export class GhostSpectatorScene3D implements GhostSpectatorRenderer {
     const existing = this.runnerSlots[index];
     if (existing) return existing;
 
+    const board = buildSurfboard(this.activeLane);
+    board.scale.setScalar(0.86);
     const gltf = cloneRunnerGltf(this.activeLane);
     let rig: RunnerRig | null = null;
-    let rootObj: THREE.Group;
+    const rootObj = new THREE.Group();
+    rootObj.add(board);
     if (gltf) {
-      rootObj = gltf;
-      rootObj.scale.setScalar(0.84);
+      gltf.scale.setScalar(0.84);
+      gltf.position.y = 0.12;
+      gltf.rotation.y = 0.26;
+      rootObj.add(gltf);
     } else {
       rig = buildRunnerModel(this.activeLane);
-      rootObj = rig.root;
-      rootObj.scale.setScalar(0.84);
+      rig.root.scale.setScalar(0.84);
+      rig.root.position.y = 0.12;
+      rig.root.rotation.y = 0.26;
+      rootObj.add(rig.root);
     }
     this.runnerLayer.add(rootObj);
 

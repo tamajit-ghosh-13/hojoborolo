@@ -17,10 +17,21 @@ import {
   startPreloadGltfAssets,
 } from './gltfAssets.js';
 import { HazardMeshFactory } from './hazards.js';
+import {
+  TEAM_SEA_A,
+  TEAM_SEA_B,
+  buildPuffyCloud,
+  buildSeaBuoy,
+  buildSurfboard,
+  buildTropicalIsland,
+  makeSunsetOceanSkyTexture,
+  type SurfGesture,
+} from './surfProps.js';
 
 export interface RunnerRenderer {
   update(next: RunnerCanvasState): void;
   triggerLocalAction(action: ActionType): void;
+  triggerGesture?(gesture: SurfGesture): void;
   triggerHitFlash(): void;
   start(): void;
   stop(): void;
@@ -39,17 +50,8 @@ const TENT_SPACING = 14;
 const TENT_PAIRS = 5;
 const Z_PER_SEC_BASE = 13.5;
 
-const TEAM_PLANK_TINT: Record<TeamId, number> = {
-  red: 0x5c2f3b,
-  blue: 0x2d3a61,
-  green: 0x264c41,
-};
-
-const TEAM_PLANK_ALT: Record<TeamId, number> = {
-  red: 0x48222e,
-  blue: 0x222c4c,
-  green: 0x1b3a32,
-};
+const TEAM_PLANK_TINT = TEAM_SEA_A;
+const TEAM_PLANK_ALT = TEAM_SEA_B;
 
 function disposeObjectTree(obj: THREE.Object3D): void {
   obj.traverse((child) => {
@@ -131,6 +133,11 @@ export class RunnerScene3D implements RunnerRenderer {
   private readonly obstacleLayer = new THREE.Group();
   private readonly hazardLayer = new THREE.Group();
 
+  private readonly surfGroup = new THREE.Group();
+  private surfboard: THREE.Group | null = null;
+  private activeGesture: SurfGesture | null = null;
+  private gestureStartPerf = 0;
+  private gestureUntilPerf = 0;
   private runnerRig: RunnerRig | null = null;
   private runnerGltf: THREE.Group | null = null;
   private currentTeam: TeamId | null = null;
@@ -160,8 +167,8 @@ export class RunnerScene3D implements RunnerRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.background = makeSkyGradientTexture();
-    this.scene.fog = new THREE.FogExp2(0x1b0e36, 0.0175);
+    this.scene.background = makeSunsetOceanSkyTexture();
+    this.scene.fog = new THREE.FogExp2(0x38bdf8, 0.011);
 
     this.camera = new THREE.PerspectiveCamera(58, 0.72, 0.1, 140);
     this.camera.position.set(0, 4.45, 7.1);
@@ -181,11 +188,11 @@ export class RunnerScene3D implements RunnerRenderer {
     this.camera.add(flashPlane);
     this.scene.add(this.camera);
 
-    // Lighting rig: twilight hemisphere + warm carnival key + cyan rim + team trail light
-    const hemi = new THREE.HemisphereLight(0xb8a3ff, 0x2c174d, 1.05);
+    // Bright sunny tropical ocean lighting rig
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x0284c7, 1.35);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffe4b5, 1.55);
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.65);
     keyLight.position.set(7.5, 14, 9.5);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(512, 512);
@@ -253,6 +260,7 @@ export class RunnerScene3D implements RunnerRenderer {
     // Dash speed streak lines around runner
     this.dashStreaks = this.buildDashStreaks();
     this.scene.add(this.dashStreaks);
+    this.scene.add(this.surfGroup);
 
     this.scene.add(this.obstacleLayer);
     this.scene.add(this.hazardLayer);
@@ -264,54 +272,38 @@ export class RunnerScene3D implements RunnerRenderer {
   }
 
   private buildSkyAndStars(): void {
-    // Glowing moon in upper right sky
-    const moon = new THREE.Mesh(
-      new THREE.CircleGeometry(4.4, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfef3c7, fog: false }),
+    // Big cheerful golden tropical sun
+    const sun = new THREE.Mesh(
+      new THREE.CircleGeometry(6.2, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false }),
     );
-    moon.position.set(16, 20, -68);
-    this.scene.add(moon);
+    sun.position.set(14, 14, -70);
+    this.scene.add(sun);
 
-    const moonHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(20, 20),
+    const sunHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(28, 28),
       new THREE.MeshBasicMaterial({
-        map: makeRadialGlowTexture('rgba(253, 230, 138, 0.42)', 'rgba(253, 230, 138, 0.10)'),
+        map: makeRadialGlowTexture('rgba(253, 224, 71, 0.52)', 'rgba(251, 146, 60, 0.16)'),
         transparent: true,
         depthWrite: false,
         fog: false,
       }),
     );
-    moonHalo.position.set(16, 20, -69);
-    this.scene.add(moonHalo);
+    sunHalo.position.set(14, 14, -71);
+    this.scene.add(sunHalo);
 
-    // Soft radial horizon violet glow (no hard circle edge)
-    const mistGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(66, 38),
-      new THREE.MeshBasicMaterial({
-        map: makeRadialGlowTexture('rgba(168, 85, 247, 0.36)', 'rgba(126, 34, 206, 0.14)'),
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    mistGlow.position.set(0, 6.5, -62);
-    this.scene.add(mistGlow);
-
-    // Subtle low-poly stars
-    const starPositions: number[] = [];
-    for (let i = 0; i < 64; i += 1) {
-      const x = (Math.sin(i * 78.233) * 0.5) * 90;
-      const y = 10 + Math.abs(Math.cos(i * 45.164)) * 30;
-      const z = -55 - (i % 12) * 2.5;
-      starPositions.push(x, y, z);
+    // Puffy low-poly tropical clouds
+    const cloudCoords: Array<[number, number, number, number]> = [
+      [-15, 18, -56, 1.3],
+      [2, 22, -62, 1.55],
+      [20, 21, -54, 1.1],
+      [-24, 13, -48, 0.95],
+    ];
+    for (const [cx, cy, cz, cs] of cloudCoords) {
+      const c = buildPuffyCloud(cs);
+      c.position.set(cx, cy, cz);
+      this.scene.add(c);
     }
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
-    const stars = new THREE.Points(
-      starGeo,
-      new THREE.PointsMaterial({ color: 0xfef3c7, size: 0.45, fog: false }),
-    );
-    this.scene.add(stars);
   }
 
   private buildFerrisWheel(): THREE.Group {
@@ -350,107 +342,59 @@ export class RunnerScene3D implements RunnerRenderer {
   }
 
   private buildTrack(): void {
-    // Ground abyss beneath boardwalk
-    const abyss = new THREE.Mesh(
-      new THREE.PlaneGeometry(140, 120),
-      new THREE.MeshBasicMaterial({ color: 0x0e071f }),
+    // Endless bright turquoise ocean floor extending to horizon
+    const oceanBase = new THREE.Mesh(
+      new THREE.PlaneGeometry(180, 150),
+      new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.25, metalness: 0.12 }),
     );
-    abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(0, -0.55, -24);
-    this.scene.add(abyss);
+    oceanBase.rotation.x = -Math.PI / 2;
+    oceanBase.position.set(0, -0.18, -28);
+    this.scene.add(oceanBase);
 
-    // Sub-deck dark wooden stringers
-    const deckBase = new THREE.Mesh(
-      new THREE.BoxGeometry(DECK_WIDTH + 0.3, 0.4, TRACK_SPAN + 6),
-      new THREE.MeshStandardMaterial({ color: 0x1a0e30, roughness: 0.95 }),
-    );
-    deckBase.position.set(0, -0.28, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-    deckBase.receiveShadow = true;
-    this.scene.add(deckBase);
-
-    // Scrolling wooden boardwalk planks
-    const plankGeo = new THREE.BoxGeometry(DECK_WIDTH, 0.14, PLANK_SPACING - 0.12);
+    // Scrolling surf lane wave crests (zero railway planks!)
+    const waveGeo = new THREE.BoxGeometry(DECK_WIDTH + 0.4, 0.16, PLANK_SPACING - 0.18);
+    const foamStripeGeo = new THREE.BoxGeometry(DECK_WIDTH * 0.52, 0.19, 0.14);
+    const foamMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.65 });
     for (let i = 0; i < PLANK_COUNT; i += 1) {
-      const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? this.plankMatA : this.plankMatB);
-      plank.position.set(0, -0.07, TRACK_MAX_Z - i * PLANK_SPACING);
-      plank.receiveShadow = true;
-      this.scene.add(plank);
-      this.planks.push(plank);
+      const wave = new THREE.Mesh(waveGeo, i % 2 === 0 ? this.plankMatA : this.plankMatB);
+      wave.position.set(0, -0.06, TRACK_MAX_Z - i * PLANK_SPACING);
+      wave.receiveShadow = true;
+      if (i % 3 === 0) {
+        const crest = new THREE.Mesh(foamStripeGeo, foamMat);
+        crest.position.set(i % 6 === 0 ? -0.55 : 0.55, 0.02, -0.2);
+        wave.add(crest);
+      }
+      this.scene.add(wave);
+      this.planks.push(wave);
     }
 
-    // Metallic tram rails inside the boardwalk
-    const railMat = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      metalness: 0.85,
-      roughness: 0.3,
-      flatShading: true,
-    });
-    const railGeo = new THREE.BoxGeometry(0.14, 0.1, TRACK_SPAN + 6);
-    for (const rx of [-1.25, 1.25]) {
-      const rail = new THREE.Mesh(railGeo, railMat);
-      rail.position.set(rx, 0.04, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-      this.scene.add(rail);
-    }
-
-    // Glowing outer team-colored curb rails
-    const curbGeo = new THREE.BoxGeometry(0.24, 0.22, TRACK_SPAN + 6);
-    for (const cx of [-DECK_WIDTH / 2 - 0.06, DECK_WIDTH / 2 + 0.06]) {
-      const curb = new THREE.Mesh(curbGeo, this.borderRailMat);
-      curb.position.set(cx, 0.08, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
-      this.scene.add(curb);
+    // Floating team-colored surf lane divider ropes (no steel tram rails!)
+    const ropeGeo = new THREE.BoxGeometry(0.26, 0.18, TRACK_SPAN + 6);
+    for (const cx of [-DECK_WIDTH / 2 - 0.12, DECK_WIDTH / 2 + 0.12]) {
+      const rope = new THREE.Mesh(ropeGeo, this.borderRailMat);
+      rope.position.set(cx, 0.06, (TRACK_MIN_Z + TRACK_MAX_Z) / 2);
+      this.scene.add(rope);
     }
   }
 
   private buildLanterns(): void {
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x261f33, metalness: 0.6, roughness: 0.5, flatShading: true });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
-
     for (let i = 0; i < LANTERN_PAIRS; i += 1) {
       for (const side of [-1, 1] as const) {
-        const g = new THREE.Group();
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 5), postMat);
-        pole.position.y = 1.9;
-        g.add(pole);
-
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.08), postMat);
-        arm.position.set(-side * 0.26, 3.65, 0);
-        g.add(arm);
-
-        const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), glowMat);
-        lamp.position.set(-side * 0.52, 3.4, 0);
-        g.add(lamp);
-
-        g.position.set(side * 3.3, 0, TRACK_MAX_Z - 4 - i * LANTERN_SPACING);
-        this.scene.add(g);
-        this.lanternPosts.push(g);
+        const buoy = buildSeaBuoy(side);
+        buoy.position.set(side * 3.45, 0, TRACK_MAX_Z - 4 - i * LANTERN_SPACING);
+        this.scene.add(buoy);
+        this.lanternPosts.push(buoy);
       }
     }
   }
 
   private buildTents(): void {
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x261342, roughness: 0.85, flatShading: true });
-    const roofA = new THREE.MeshStandardMaterial({ color: 0x5b21b6, roughness: 0.72, flatShading: true });
-    const roofB = new THREE.MeshStandardMaterial({ color: 0x991b3b, roughness: 0.72, flatShading: true });
-    const trimMat = new THREE.MeshBasicMaterial({ color: 0xf4c44e });
-
     for (let i = 0; i < TENT_PAIRS; i += 1) {
       for (const side of [-1, 1] as const) {
-        const g = new THREE.Group();
-        const base = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.8, 3.2, 7), bodyMat);
-        base.position.y = 1.6;
-        g.add(base);
-
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(3.1, 3.8, 7), (i + (side > 0 ? 1 : 0)) % 2 === 0 ? roofA : roofB);
-        roof.position.y = 5.0;
-        g.add(roof);
-
-        const flag = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), trimMat);
-        flag.position.y = 7.05;
-        g.add(flag);
-
-        g.position.set(side * 7.8, -0.4, TRACK_MAX_Z - 8 - i * TENT_SPACING);
-        this.scene.add(g);
-        this.tents.push(g);
+        const island = buildTropicalIsland(i + (side > 0 ? 1 : 0), side);
+        island.position.set(side * 8.6, -0.2, TRACK_MAX_Z - 8 - i * TENT_SPACING);
+        this.scene.add(island);
+        this.tents.push(island);
       }
     }
   }
@@ -505,24 +449,34 @@ export class RunnerScene3D implements RunnerRenderer {
     this.currentTeam = team;
 
     if (this.runnerRig) {
-      this.scene.remove(this.runnerRig.root);
+      this.surfGroup.remove(this.runnerRig.root);
       disposeObjectTree(this.runnerRig.root);
       this.runnerRig = null;
     }
     if (this.runnerGltf) {
-      this.scene.remove(this.runnerGltf);
+      this.surfGroup.remove(this.runnerGltf);
       this.runnerGltf = null;
     }
+    if (this.surfboard) {
+      this.surfGroup.remove(this.surfboard);
+      disposeObjectTree(this.surfboard);
+      this.surfboard = null;
+    }
+
+    this.surfboard = buildSurfboard(team);
+    this.surfGroup.add(this.surfboard);
 
     const gltf = cloneRunnerGltf(team);
     if (gltf) {
       this.runnerGltf = gltf;
-      this.runnerGltf.position.set(0, 0, 0);
-      this.scene.add(this.runnerGltf);
+      this.runnerGltf.position.set(0, 0.14, 0);
+      this.runnerGltf.rotation.y = 0.28;
+      this.surfGroup.add(this.runnerGltf);
     } else {
       this.runnerRig = buildRunnerModel(team);
-      this.runnerRig.root.position.set(0, 0, 0);
-      this.scene.add(this.runnerRig.root);
+      this.runnerRig.root.position.set(0, 0.14, 0);
+      this.runnerRig.root.rotation.y = 0.28;
+      this.surfGroup.add(this.runnerRig.root);
     }
 
     const teamHex = new THREE.Color(TEAM_META[team].color);
@@ -552,6 +506,12 @@ export class RunnerScene3D implements RunnerRenderer {
     if (!this.state) return;
     this.state.optimisticAction = action;
     this.state.actionUntilPerf = performance.now() + 750;
+  }
+
+  triggerGesture(gesture: SurfGesture): void {
+    this.activeGesture = gesture;
+    this.gestureStartPerf = performance.now();
+    this.gestureUntilPerf = this.gestureStartPerf + 1100;
   }
 
   triggerHitFlash(): void {
@@ -742,6 +702,8 @@ export class RunnerScene3D implements RunnerRenderer {
       let z = TRACK_MAX_Z - 4 - pairIdx * LANTERN_SPACING + lanternOff;
       while (z > TRACK_MAX_Z + 1) z -= lanternSpan;
       this.lanternPosts[i]!.position.z = z;
+      this.lanternPosts[i]!.position.y = Math.sin(this.animTimeSec * 3.1 + i * 1.4) * 0.12;
+      this.lanternPosts[i]!.rotation.z = Math.sin(this.animTimeSec * 2.4 + i) * 0.11;
     }
 
     // Wrap flanking carnival tents slowly for deep parallax
@@ -760,7 +722,7 @@ export class RunnerScene3D implements RunnerRenderer {
       rotor.rotation.z = this.animTimeSec * 0.14;
     }
 
-    // Runner animation & grounded shadow scaling (real wall dtSec so Dash never hyper-accelerates!)
+    // Runner animation + surfboard bobbing + hilarious gesture tricks!
     let lift = 0;
     if (this.runnerGltf) {
       animateGltfRunner(this.runnerGltf, act, dtSec, paused);
@@ -768,6 +730,47 @@ export class RunnerScene3D implements RunnerRenderer {
     } else if (this.runnerRig) {
       animateRunnerRig(this.runnerRig, act, this.animTimeSec, paused);
       lift = Math.max(0, this.runnerRig.body.position.y - 1.02);
+    }
+
+    const waveBob = paused ? 0 : Math.sin(this.animTimeSec * 4.6) * 0.08;
+    const carveRoll = paused ? 0 : Math.sin(this.animTimeSec * 2.8) * 0.09;
+    let gSpinY = 0;
+    let gRollZ = 0;
+    let gPitchX = act === 'jump' ? 0.22 : act === 'slide' ? -0.18 : 0.04;
+    let gBounceY = 0;
+    if (this.activeGesture && nowPerf < this.gestureUntilPerf) {
+      const p = (nowPerf - this.gestureStartPerf) / 1100;
+      const ease = Math.sin(p * Math.PI);
+      if (this.activeGesture === 'shaka') {
+        gSpinY = p * Math.PI * 2;
+        gRollZ = ease * 0.35;
+        gBounceY = ease * 0.55;
+      } else if (this.activeGesture === 'quack') {
+        gBounceY = Math.abs(Math.sin(p * Math.PI * 6)) * 0.65;
+        gRollZ = Math.sin(p * Math.PI * 8) * 0.26;
+      } else if (this.activeGesture === 'salsa') {
+        gSpinY = Math.sin(p * Math.PI * 5) * 0.58;
+        gRollZ = Math.sin(p * Math.PI * 5) * 0.3;
+      } else if (this.activeGesture === 'derp') {
+        gPitchX = Math.sin(p * Math.PI * 6) * 0.45;
+        gRollZ = Math.cos(p * Math.PI * 7) * 0.52;
+        gBounceY = ease * 0.32;
+      }
+    } else {
+      this.activeGesture = null;
+    }
+    this.surfGroup.position.set(
+      Math.sin(this.animTimeSec * 2.2) * (paused ? 0 : 0.14),
+      waveBob + lift * 0.5 + gBounceY,
+      0,
+    );
+    this.surfGroup.rotation.set(gPitchX, gSpinY, carveRoll + gRollZ);
+    if (this.surfboard) {
+      const wake = this.surfboard.getObjectByName('surfWake');
+      if (wake) {
+        const ws = 0.9 + Math.sin(this.animTimeSec * 14) * 0.14;
+        wake.scale.set(ws, 1, act === 'dash' ? 1.45 : 1.0);
+      }
     }
     const shadowScale = Math.max(0.45, 1 - lift * 0.25);
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);
