@@ -87,6 +87,7 @@ const MIME_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.mp3': 'audio/mpeg',
 };
 
 function findWorkspaceRoot(): string {
@@ -120,13 +121,19 @@ function serveStaticDir(
   const ext = path.extname(targetFile);
   const isImmutableAsset = reqPath.startsWith('/assets/') && ext !== '.html';
   const isModelAsset = reqPath.startsWith('/models/') && (ext === '.glb' || ext === '.gltf');
+  const isAudioAsset = reqPath.startsWith('/audio/') && ext === '.mp3';
+  const stat = fs.statSync(targetFile);
   res.writeHead(200, {
     'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    'content-length': stat.size,
+    ...(isAudioAsset ? { 'accept-ranges': 'bytes' } : {}),
     'cache-control': isImmutableAsset
       ? 'public, max-age=31536000, immutable'
       : isModelAsset
         ? 'public, max-age=300, must-revalidate'
-        : 'no-store',
+        : isAudioAsset
+          ? 'public, max-age=3600'
+          : 'no-store',
   });
   fs.createReadStream(targetFile).pipe(res);
 }

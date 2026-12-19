@@ -9,6 +9,7 @@ import {
   type SnapshotMessage,
   type TeamId,
 } from '@lane-wars/shared';
+import { PhoneAudioManager } from './audio.js';
 import { FirstPersonRunnerCanvas } from './runnerCanvas.js';
 import {
   GhostSpectatorFallback2D,
@@ -168,6 +169,9 @@ let pressedAction: ActionType | null = null;
 let toastTimer: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let activeSession: StoredSession | null = readStoredSession();
+const phoneAudio = new PhoneAudioManager();
+let wasAliveBeforeSnap: boolean | null = null;
+let hasPlayedEndAudio = false;
 let swipeStartX = 0;
 let swipeStartY = 0;
 
@@ -456,9 +460,13 @@ function renderGhostView(snap: SnapshotMessage, ghost: GhostStateMessage): void 
 
 function renderSnapshot(snap: SnapshotMessage): void {
   latestSnap = snap;
+  phoneAudio.updatePhase(snap.phase, snap.paused);
+
   if (snap.phase === 'lobby') {
     latestGhost = null;
     pressedAction = null;
+    wasAliveBeforeSnap = null;
+    hasPlayedEndAudio = false;
     showView('lobby');
     renderTeamBadge(lobbyTeamBadge, snap.team);
     renderLobbyHero(snap.team);
@@ -466,7 +474,16 @@ function renderSnapshot(snap: SnapshotMessage): void {
     return;
   }
 
-  if (snap.phase === 'epilogue') return;
+  if (snap.phase === 'epilogue') {
+    wasAliveBeforeSnap = snap.alive;
+    return;
+  }
+
+  // Trigger "FAAAH!" once the exact instant the player dies and transitions to Ghost phase!
+  if (wasAliveBeforeSnap === true && !snap.alive) {
+    phoneAudio.playDeathFaah();
+  }
+  wasAliveBeforeSnap = snap.alive;
 
   if (!snap.alive && latestGhost) {
     renderGhostView(snap, latestGhost);
@@ -518,8 +535,18 @@ function renderSnapshot(snap: SnapshotMessage): void {
 
 function renderEnd(end: EndMessage): void {
   showView('result');
+  if (!hasPlayedEndAudio) {
+    hasPlayedEndAudio = true;
+    phoneAudio.playEndResult(end);
+  }
   resultScore.textContent = `${end.score} pts`;
-  resultRank.textContent = `Rank #${end.rank} of ${end.totalPlayers}${end.winningTeam ? ` • Best lane: ${TEAM_META[end.winningTeam].label}` : ''}`;
+  const tierTag =
+    end.rank >= 1 && end.rank <= 3
+      ? '🏆 JACKPOT!'
+      : end.rank <= end.leaderboard.length
+        ? 'Leaderboard Finish'
+        : 'Outside Leaderboard 😂';
+  resultRank.textContent = `${tierTag} • Rank #${end.rank} of ${end.totalPlayers}${end.winningTeam ? ` • Best lane: ${TEAM_META[end.winningTeam].label}` : ''}`;
   resultStats.textContent = `${end.alive ? 'SURVIVED!' : `Eliminated after ${end.survivedBeats} beats`} • ${end.distance.toFixed(0)} m`;
 
   resultAwards.replaceChildren();
@@ -714,10 +741,22 @@ ghostSoulOrb.addEventListener('pointerdown', (ev) => {
 });
 
 btnNewMatch.addEventListener('click', () => {
+  phoneAudio.stopAll();
+  wasAliveBeforeSnap = null;
+  hasPlayedEndAudio = false;
   saveStoredSession(null);
   socket.disconnect();
   showView('join');
 });
+
+document.addEventListener(
+  'pointerdown',
+  () => {
+    phoneAudio.unlock();
+    phoneAudio.retryActiveEnd();
+  },
+  { passive: true },
+);
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && activeSession) {
